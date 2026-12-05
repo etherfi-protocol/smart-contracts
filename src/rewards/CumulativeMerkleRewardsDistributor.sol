@@ -183,6 +183,18 @@ contract CumulativeMerkleRewardsDistributor is ICumulativeMerkleRewardsDistribut
         _recoverERC20(token, to, amount);
     }
 
+    /**
+     * @notice Recover an ERC721 token from the contract
+     * @param token The address of the ERC721 token
+     * @param to The address to recover the token to
+     * @param tokenId The ID of the token to recover
+     * @dev Completes the AssetRecovery surface (ETH / ERC20 / ERC721) to match EETH and WeETH.
+     *      Only callable by the operating timelock.
+     */
+    function recoverERC721(address token, address to, uint256 tokenId) external onlyOperatingTimelock {
+        _recoverERC721(token, to, tokenId);
+    }
+
     //--------------------------------------------------------------------------------------
     //------------------------------  INTERNAL FUNCTIONS  ----------------------------------
     //--------------------------------------------------------------------------------------
