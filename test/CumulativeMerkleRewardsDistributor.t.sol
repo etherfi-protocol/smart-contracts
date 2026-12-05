@@ -1,6 +1,8 @@
 import "@tests/TestSetup.sol";
 import "forge-std/console2.sol";
 import "@etherfi/governance/utils/PausableUntil.sol";
+import "@etherfi/utils/AssetRecovery.sol";
+import "@tests/TestERC721.sol";
 
 contract  CumulativeMerkleRewardsDistributorTest is TestSetup {
     address[] public accounts = new address[](4);
@@ -374,8 +376,9 @@ contract  CumulativeMerkleRewardsDistributorTest is TestSetup {
    }
 
     /// @dev M-07: contract added `receive() external payable {}` + AssetRecovery (recoverETH /
-    ///      recoverERC20) so any ETH airdropped to the contract can be swept by Operations.
-    ///      Pre-fix, plain ETH transfers would revert (no receive/fallback), trapping funds.
+    ///      recoverERC20 / recoverERC721) so assets airdropped to the contract can be swept
+    ///      by Operations. Pre-fix, plain ETH transfers would revert (no receive/fallback),
+    ///      trapping funds. recoverERC721 completes the third recovery path to match EETH/WeETH.
     function test_receive_acceptsPlainEthTransfer() public {
         address payable cmrd = payable(address(cumulativeMerkleRewardsDistributorInstance));
         uint256 balBefore = cmrd.balance;
@@ -431,5 +434,51 @@ contract  CumulativeMerkleRewardsDistributorTest is TestSetup {
         vm.prank(bob);
         vm.expectRevert(RoleRegistry.OnlyOperatingTimelock.selector);
         cumulativeMerkleRewardsDistributorInstance.recoverERC20(address(rETH), bob, 1 ether);
+    }
+
+    function test_recoverERC721_movesNftToRecipient() public {
+        TestERC721 mockNFT = new TestERC721("Test NFT", "TNFT");
+        uint256 tokenId = mockNFT.mint(alice);
+
+        vm.prank(alice);
+        mockNFT.transferFrom(alice, address(cumulativeMerkleRewardsDistributorInstance), tokenId);
+        assertEq(mockNFT.ownerOf(tokenId), address(cumulativeMerkleRewardsDistributorInstance));
+
+        address to = makeAddr("nftRecipient");
+        vm.prank(admin);
+        cumulativeMerkleRewardsDistributorInstance.recoverERC721(address(mockNFT), to, tokenId);
+
+        assertEq(mockNFT.ownerOf(tokenId), to, "recipient should own recovered NFT");
+    }
+
+    function test_recoverERC721_revertsForNonOperator() public {
+        TestERC721 mockNFT = new TestERC721("Test NFT", "TNFT");
+        uint256 tokenId = mockNFT.mint(address(cumulativeMerkleRewardsDistributorInstance));
+
+        vm.prank(bob);
+        vm.expectRevert(RoleRegistry.OnlyOperatingTimelock.selector);
+        cumulativeMerkleRewardsDistributorInstance.recoverERC721(address(mockNFT), bob, tokenId);
+    }
+
+    function test_recoverERC721_revertsWhenContractIsNotOwner() public {
+        TestERC721 mockNFT = new TestERC721("Test NFT", "TNFT");
+        uint256 tokenId = mockNFT.mint(bob);
+
+        vm.prank(admin);
+        vm.expectRevert(AssetRecovery.ContractIsNotOwnerOfERC721Token.selector);
+        cumulativeMerkleRewardsDistributorInstance.recoverERC721(address(mockNFT), alice, tokenId);
+    }
+
+    function test_recoverERC721_revertsOnInvalidInput() public {
+        TestERC721 mockNFT = new TestERC721("Test NFT", "TNFT");
+        uint256 tokenId = mockNFT.mint(address(cumulativeMerkleRewardsDistributorInstance));
+
+        vm.startPrank(admin);
+        vm.expectRevert(AssetRecovery.InvalidInput.selector);
+        cumulativeMerkleRewardsDistributorInstance.recoverERC721(address(0), alice, tokenId);
+
+        vm.expectRevert(AssetRecovery.InvalidInput.selector);
+        cumulativeMerkleRewardsDistributorInstance.recoverERC721(address(mockNFT), address(0), tokenId);
+        vm.stopPrank();
     }
 }
