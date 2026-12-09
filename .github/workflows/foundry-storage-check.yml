@@ -19,167 +19,167 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           submodules: recursive
 
-      - uses: foundry-rs/foundry-toolchain@v1.2.0
+      - uses: foundry-rs/foundry-toolchain@8f1998e9878d786675189ef566a2e4bf24869773 # v1.2.0
         with:
           version: nightly
 
       # Core Protocol Contracts
       - name: Check storage layout for EETH
-        uses: Rubilmax/foundry-storage-check@main
+        uses: Rubilmax/foundry-storage-check@afd29ba3a54b8da9c4c8d268de56c15df6b40a19 # main
         with:
           contract: src/core/EETH.sol:EETH
 
       - name: Check storage layout for WeETH
-        uses: Rubilmax/foundry-storage-check@main
+        uses: Rubilmax/foundry-storage-check@afd29ba3a54b8da9c4c8d268de56c15df6b40a19 # main
         with:
           contract: src/core/WeETH.sol:WeETH
 
       - name: Check storage layout for LiquidityPool
-        uses: Rubilmax/foundry-storage-check@main
+        uses: Rubilmax/foundry-storage-check@afd29ba3a54b8da9c4c8d268de56c15df6b40a19 # main
         with:
           contract: src/core/LiquidityPool.sol:LiquidityPool
 
       - name: Check storage layout for StakingManager
-        uses: Rubilmax/foundry-storage-check@main
+        uses: Rubilmax/foundry-storage-check@afd29ba3a54b8da9c4c8d268de56c15df6b40a19 # main
         with:
           contract: src/staking/StakingManager.sol:StakingManager
 
       - name: Check storage layout for EtherFiNodesManager
-        uses: Rubilmax/foundry-storage-check@main
+        uses: Rubilmax/foundry-storage-check@afd29ba3a54b8da9c4c8d268de56c15df6b40a19 # main
         with:
           contract: src/staking/EtherFiNodesManager.sol:EtherFiNodesManager
 
       - name: Check storage layout for EtherFiNode
-        uses: Rubilmax/foundry-storage-check@main
+        uses: Rubilmax/foundry-storage-check@afd29ba3a54b8da9c4c8d268de56c15df6b40a19 # main
         with:
           contract: src/staking/EtherFiNode.sol:EtherFiNode
 
       # Management & Admin Contracts
       - name: Check storage layout for EtherFiAdmin
-        uses: Rubilmax/foundry-storage-check@main
+        uses: Rubilmax/foundry-storage-check@afd29ba3a54b8da9c4c8d268de56c15df6b40a19 # main
         with:
           contract: src/oracle/EtherFiAdmin.sol:EtherFiAdmin
 
       - name: Check storage layout for NodeOperatorManager
-        uses: Rubilmax/foundry-storage-check@main
+        uses: Rubilmax/foundry-storage-check@afd29ba3a54b8da9c4c8d268de56c15df6b40a19 # main
         with:
           contract: src/staking/NodeOperatorManager.sol:NodeOperatorManager
 
       - name: Check storage layout for AuctionManager
-        uses: Rubilmax/foundry-storage-check@main
+        uses: Rubilmax/foundry-storage-check@afd29ba3a54b8da9c4c8d268de56c15df6b40a19 # main
         with:
           contract: src/staking/AuctionManager.sol:AuctionManager
 
       - name: Check storage layout for MembershipManager
-        uses: Rubilmax/foundry-storage-check@main
+        uses: Rubilmax/foundry-storage-check@afd29ba3a54b8da9c4c8d268de56c15df6b40a19 # main
         with:
           contract: src/archive/membership/MembershipManager.sol:MembershipManager
 
       - name: Check storage layout for MembershipNFT
-        uses: Rubilmax/foundry-storage-check@main
+        uses: Rubilmax/foundry-storage-check@afd29ba3a54b8da9c4c8d268de56c15df6b40a19 # main
         with:
           contract: src/archive/membership/MembershipNFT.sol:MembershipNFT
 
       - name: Check storage layout for RoleRegistry
-        uses: Rubilmax/foundry-storage-check@main
+        uses: Rubilmax/foundry-storage-check@afd29ba3a54b8da9c4c8d268de56c15df6b40a19 # main
         with:
           contract: src/governance/RoleRegistry.sol:RoleRegistry
 
       # Oracle & Rewards
       - name: Check storage layout for EtherFiOracle
-        uses: Rubilmax/foundry-storage-check@main
+        uses: Rubilmax/foundry-storage-check@afd29ba3a54b8da9c4c8d268de56c15df6b40a19 # main
         with:
           contract: src/oracle/EtherFiOracle.sol:EtherFiOracle
 
       - name: Check storage layout for CumulativeMerkleRewardsDistributor
-        uses: Rubilmax/foundry-storage-check@main
+        uses: Rubilmax/foundry-storage-check@afd29ba3a54b8da9c4c8d268de56c15df6b40a19 # main
         with:
           contract: src/rewards/CumulativeMerkleRewardsDistributor.sol:CumulativeMerkleRewardsDistributor
 
       - name: Check storage layout for EtherFiRewardsRouter
-        uses: Rubilmax/foundry-storage-check@main
+        uses: Rubilmax/foundry-storage-check@afd29ba3a54b8da9c4c8d268de56c15df6b40a19 # main
         with:
           contract: src/rewards/EtherFiRewardsRouter.sol:EtherFiRewardsRouter
 
       # NFT Contracts
       - name: Check storage layout for BNFT
-        uses: Rubilmax/foundry-storage-check@main
+        uses: Rubilmax/foundry-storage-check@afd29ba3a54b8da9c4c8d268de56c15df6b40a19 # main
         with:
           contract: src/archive/BNFT.sol:BNFT
 
       - name: Check storage layout for TNFT
-        uses: Rubilmax/foundry-storage-check@main
+        uses: Rubilmax/foundry-storage-check@afd29ba3a54b8da9c4c8d268de56c15df6b40a19 # main
         with:
           contract: src/archive/TNFT.sol:TNFT
 
       - name: Check storage layout for WithdrawRequestNFT
-        uses: Rubilmax/foundry-storage-check@main
+        uses: Rubilmax/foundry-storage-check@afd29ba3a54b8da9c4c8d268de56c15df6b40a19 # main
         with:
           contract: src/withdrawals/WithdrawRequestNFT.sol:WithdrawRequestNFT
 
       # Liquidity & Trading
       - name: Check storage layout for Liquifier
-        uses: Rubilmax/foundry-storage-check@main
+        uses: Rubilmax/foundry-storage-check@afd29ba3a54b8da9c4c8d268de56c15df6b40a19 # main
         with:
           contract: src/deposits/Liquifier.sol:Liquifier
 
       - name: Check storage layout for EtherFiRestaker
-        uses: Rubilmax/foundry-storage-check@main
+        uses: Rubilmax/foundry-storage-check@afd29ba3a54b8da9c4c8d268de56c15df6b40a19 # main
         with:
           contract: src/restaking/EtherFiRestaker.sol:EtherFiRestaker
 
       - name: Check storage layout for EtherFiRedemptionManager
-        uses: Rubilmax/foundry-storage-check@main
+        uses: Rubilmax/foundry-storage-check@afd29ba3a54b8da9c4c8d268de56c15df6b40a19 # main
         with:
           contract: src/withdrawals/EtherFiRedemptionManager.sol:EtherFiRedemptionManager
 
       - name: Check storage layout for DepositAdapter
-        uses: Rubilmax/foundry-storage-check@main
+        uses: Rubilmax/foundry-storage-check@afd29ba3a54b8da9c4c8d268de56c15df6b40a19 # main
         with:
           contract: src/deposits/DepositAdapter.sol:DepositAdapter
 
       # Rate Limiting & Utilities
       - name: Check storage layout for BucketRateLimiter
-        uses: Rubilmax/foundry-storage-check@main
+        uses: Rubilmax/foundry-storage-check@afd29ba3a54b8da9c4c8d268de56c15df6b40a19 # main
         with:
           contract: src/archive/BucketRateLimiter.sol:BucketRateLimiter
 
       - name: Check storage layout for TVLOracle
-        uses: Rubilmax/foundry-storage-check@main
+        uses: Rubilmax/foundry-storage-check@afd29ba3a54b8da9c4c8d268de56c15df6b40a19 # main
         with:
           contract: src/archive/TVLOracle.sol:TVLOracle
 
       - name: Check storage layout for EarlyAdopterPool
-        uses: Rubilmax/foundry-storage-check@main
+        uses: Rubilmax/foundry-storage-check@afd29ba3a54b8da9c4c8d268de56c15df6b40a19 # main
         with:
           contract: src/archive/EarlyAdopterPool.sol:EarlyAdopterPool
 
       - name: Check storage layout for UUPSProxy
-        uses: Rubilmax/foundry-storage-check@main
+        uses: Rubilmax/foundry-storage-check@afd29ba3a54b8da9c4c8d268de56c15df6b40a19 # main
         with:
           contract: src/utils/UUPSProxy.sol:UUPSProxy
 
       - name: Check storage layout for EtherFiTimelock
-        uses: Rubilmax/foundry-storage-check@main
+        uses: Rubilmax/foundry-storage-check@afd29ba3a54b8da9c4c8d268de56c15df6b40a19 # main
         with:
           contract: src/governance/EtherFiTimelock.sol:EtherFiTimelock
 
       # Helper Contracts
       - name: Check storage layout for AddressProvider
-        uses: Rubilmax/foundry-storage-check@main
+        uses: Rubilmax/foundry-storage-check@afd29ba3a54b8da9c4c8d268de56c15df6b40a19 # main
         with:
           contract: src/helpers/AddressProvider.sol:AddressProvider
 
       - name: Check storage layout for EtherFiOperationParameters
-        uses: Rubilmax/foundry-storage-check@main
+        uses: Rubilmax/foundry-storage-check@afd29ba3a54b8da9c4c8d268de56c15df6b40a19 # main
         with:
           contract: src/helpers/EtherFiOperationParameters.sol:EtherFiOperationParameters
 
       - name: Check storage layout for EtherFiViewer
-        uses: Rubilmax/foundry-storage-check@main
+        uses: Rubilmax/foundry-storage-check@afd29ba3a54b8da9c4c8d268de56c15df6b40a19 # main
         with:
           contract: src/helpers/EtherFiViewer.sol:EtherFiViewer
