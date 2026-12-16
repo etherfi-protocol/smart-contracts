@@ -2127,4 +2127,154 @@ contract EtherFiRedemptionManagerTest is TestSetup {
         vm.expectRevert(EtherFiRedemptionManager.InsufficientBalance.selector);
         etherFiRedemptionManagerInstance.sweepDust(address(dust), recipient);
     }
+
+    // ---------------------------------------------------------------------
+    // SEC-1441: stETH exit-fee exemption
+    // ---------------------------------------------------------------------
+
+    event StEthFeeExemptionUpdated(address indexed account, bool exempt);
+
+    function _grantOperatingTimelock(address who) internal {
+        address rrOwner = roleRegistryInstance.owner();
+        bytes32 role = roleRegistryInstance.OPERATION_TIMELOCK_ROLE();
+        vm.prank(rrOwner);
+        roleRegistryInstance.grantRole(role, who);
+    }
+
+    function _exemptForStEth(address account) internal {
+        address timelock = makeAddr("feeExemptTimelock");
+        _grantOperatingTimelock(timelock);
+        vm.prank(timelock);
+        etherFiRedemptionManagerInstance.setStEthFeeExempt(account, true);
+    }
+
+    function test_setStEthFeeExempt_addRequiresOperatingTimelock() public {
+        address timelock = makeAddr("feeExemptTimelock");
+        address multisig = makeAddr("feeExemptMultisig");
+        _grantOperatingTimelock(timelock);
+        _grantOperatingMultisig(multisig);
+
+        vm.prank(multisig);
+        vm.expectRevert(RoleRegistry.OnlyOperatingTimelock.selector);
+        etherFiRedemptionManagerInstance.setStEthFeeExempt(user, true);
+
+        vm.expectEmit(true, false, false, true);
+        emit StEthFeeExemptionUpdated(user, true);
+        vm.prank(timelock);
+        etherFiRedemptionManagerInstance.setStEthFeeExempt(user, true);
+        assertTrue(etherFiRedemptionManagerInstance.stEthFeeExempt(user));
+    }
+
+    function test_setStEthFeeExempt_removeRequiresOperatingMultisig() public {
+        address timelock = makeAddr("feeExemptTimelock");
+        address multisig = makeAddr("feeExemptMultisig");
+        _grantOperatingTimelock(timelock);
+        _grantOperatingMultisig(multisig);
+
+        vm.prank(timelock);
+        etherFiRedemptionManagerInstance.setStEthFeeExempt(user, true);
+
+        vm.prank(timelock);
+        vm.expectRevert(RoleRegistry.OnlyOperatingMultisig.selector);
+        etherFiRedemptionManagerInstance.setStEthFeeExempt(user, false);
+
+        vm.expectEmit(true, false, false, true);
+        emit StEthFeeExemptionUpdated(user, false);
+        vm.prank(multisig);
+        etherFiRedemptionManagerInstance.setStEthFeeExempt(user, false);
+        assertFalse(etherFiRedemptionManagerInstance.stEthFeeExempt(user));
+    }
+
+    function test_setStEthFeeExempt_revertsOnZeroAddress() public {
+        address timelock = makeAddr("feeExemptTimelock");
+        _grantOperatingTimelock(timelock);
+
+        vm.prank(timelock);
+        vm.expectRevert(EtherFiRedemptionManager.InvalidRecipient.selector);
+        etherFiRedemptionManagerInstance.setStEthFeeExempt(address(0), true);
+    }
+
+    function test_previewRedeemFor_exemptOnlyForStEth() public {
+        address lidoToken = address(etherFiRestakerInstance.lido());
+        vm.startPrank(owner);
+        etherFiRedemptionManagerInstance.setExitFeeBasisPoints(30, lidoToken);
+        etherFiRedemptionManagerInstance.setExitFeeBasisPoints(30, ETH_ADDRESS);
+        vm.stopPrank();
+        _exemptForStEth(user);
+
+        uint256 shares = 1 ether;
+        uint256 full = liquidityPoolInstance.amountForShare(shares);
+        assertEq(etherFiRedemptionManagerInstance.previewRedeemFor(user, shares, lidoToken), full);
+        assertEq(
+            etherFiRedemptionManagerInstance.previewRedeemFor(user, shares, ETH_ADDRESS),
+            etherFiRedemptionManagerInstance.previewRedeem(shares, ETH_ADDRESS)
+        );
+        assertEq(
+            etherFiRedemptionManagerInstance.previewRedeemFor(chad, shares, lidoToken),
+            etherFiRedemptionManagerInstance.previewRedeem(shares, lidoToken)
+        );
+    }
+
+    function test_redeemEEth_exemptCallerStillPaysFeeForEth() public {
+        vm.startPrank(owner);
+        etherFiRedemptionManagerInstance.setExitFeeBasisPoints(30, ETH_ADDRESS);
+        etherFiRedemptionManagerInstance.setExitFeeSplitToTreasuryInBps(5_000, ETH_ADDRESS);
+        etherFiRedemptionManagerInstance.setLowWatermarkInBpsOfTvl(0, ETH_ADDRESS);
+        etherFiRedemptionManagerInstance.setCapacity(5 ether, ETH_ADDRESS);
+        etherFiRedemptionManagerInstance.setRefillRatePerSecond(5 ether, ETH_ADDRESS);
+        vm.stopPrank();
+        _exemptForStEth(user);
+        vm.warp(block.timestamp + 1);
+
+        vm.deal(user, 10 ether);
+        vm.startPrank(user);
+        liquidityPoolInstance.deposit{value: 10 ether}();
+        eETHInstance.approve(address(etherFiRedemptionManagerInstance), 1 ether);
+        uint256 ethBefore = user.balance;
+        uint256 treasuryBefore = eETHInstance.balanceOf(address(treasuryInstance));
+        etherFiRedemptionManagerInstance.redeemEEth(1 ether, user, ETH_ADDRESS);
+        vm.stopPrank();
+
+        uint256 totalFee = (1 ether * 30) / 10000;
+        assertApproxEqAbs(user.balance - ethBefore, 1 ether - totalFee, 1e2);
+        // treasury fee is minted in eETH shares, so allow share-rounding drift
+        assertApproxEqRel(eETHInstance.balanceOf(address(treasuryInstance)) - treasuryBefore, totalFee / 2, 0.001e18);
+    }
+
+    function test_redeemEEth_exemptCallerPaysNoFeeForStEth() public {
+        address lidoToken = _setupStEthRedemption();
+        vm.prank(op_admin);
+        etherFiRedemptionManagerInstance.setExitFeeBasisPoints(30, lidoToken);
+        _exemptForStEth(user);
+
+        uint256 shares = liquidityPoolInstance.sharesForAmount(1 ether);
+        uint256 stEthBefore = stEth.balanceOf(user);
+        uint256 treasuryBefore = eETHInstance.balanceOf(address(etherFiRedemptionManagerInstance.treasury()));
+        uint256 totalSharesBefore = eETHInstance.totalShares();
+
+        vm.prank(user);
+        etherFiRedemptionManagerInstance.redeemEEth(1 ether, user, lidoToken);
+
+        assertApproxEqAbs(stEth.balanceOf(user) - stEthBefore, 1 ether, 5);
+        assertEq(eETHInstance.balanceOf(address(etherFiRedemptionManagerInstance.treasury())), treasuryBefore);
+        assertApproxEqAbs(totalSharesBefore - eETHInstance.totalShares(), shares, 1);
+    }
+
+    function test_redeemEEth_exemptReceiverDoesNotWaiveCallerFee() public {
+        address lidoToken = _setupStEthRedemption();
+        vm.prank(op_admin);
+        etherFiRedemptionManagerInstance.setExitFeeBasisPoints(30, lidoToken);
+        address exemptReceiver = makeAddr("exemptReceiver");
+        _exemptForStEth(exemptReceiver);
+
+        uint256 expected = etherFiRedemptionManagerInstance.previewRedeem(liquidityPoolInstance.sharesForAmount(1 ether), lidoToken);
+        uint256 stEthBefore = stEth.balanceOf(exemptReceiver);
+
+        vm.prank(user);
+        etherFiRedemptionManagerInstance.redeemEEth(1 ether, exemptReceiver, lidoToken);
+
+        uint256 received = stEth.balanceOf(exemptReceiver) - stEthBefore;
+        assertApproxEqAbs(received, expected, 1e3);
+        assertLt(received, 1 ether - 1e14);
+    }
 }
