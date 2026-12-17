@@ -164,7 +164,8 @@ contract FrozenRateWithdrawalHandler is StdUtils {
 
         uint32 nextId = wrn.nextRequestId();
         vm.prank(actor);
-        try lp.requestWithdraw(actor, uint256(amount)) returns (uint256 reqId) {
+        try lp.requestWithdraw(actor, uint256(amount)) returns (uint256[] memory reqIds) {
+            uint256 reqId = reqIds[0];
             wrnTokenIds.push(reqId);
             IWithdrawRequestNFT.WithdrawRequest memory r = wrn.getRequest(reqId);
             wrnTokenAmount[reqId] = r.amountOfEEth;

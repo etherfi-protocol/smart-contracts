@@ -288,40 +288,40 @@ contract LiquidityPool is Initializable, DeprecatedOZOwnable, UUPSUpgradeable, R
      * @notice request withdraw from pool and receive a WithdrawRequestNFT
      * @param recipient The address of the recipient
      * @param amount The amount of ETH to withdraw
-     * @return requestId The requestId of the first WithdrawRequestNFT
-     * @dev Transfers the amount of eETH from msg.senders account to the WithdrawRequestNFT contract & mints an NFT to the recipient.
+     * @return requestIds The requestIds of the WithdrawRequestNFTs, in order
+     * @dev Transfers the amount of eETH from msg.senders account to the WithdrawRequestNFT contract & mints NFTs to the recipient.
      *      An amount above maxWithdrawAmount is split into maxWithdrawAmount requests plus the remainder
-     *      (e.g. 2,500 ETH with a 1,000 ETH max becomes 1,000 + 1,000 + 500), minted with consecutive requestIds.
+     *      (e.g. 2,500 ETH with a 1,000 ETH max becomes 1,000 + 1,000 + 500).
      *      A remainder below minWithdrawAmount is topped up to the minimum from the chunk before it
-     *      (e.g. 1,000.00001 ETH becomes 999.99901 + 0.001). A total below minWithdrawAmount reverts.
+     *      (e.g. 1,000.00001 ETH becomes 999.99901 + 0.001). Every chunk is at least the minimum while
+     *      maxWithdrawAmount >= 2 * minWithdrawAmount. A total below minWithdrawAmount reverts.
      */
-    function requestWithdraw(address recipient, uint256 amount) public nonReentrant whenNotPaused nonBlacklisted returns (uint256 requestId) {
+    function requestWithdraw(address recipient, uint256 amount) public nonReentrant whenNotPaused nonBlacklisted returns (uint256[] memory requestIds) {
         blacklister.nonBlacklisted(recipient);
-        if (amount == 0) revert InvalidWithdrawalAmount();
-        uint256 chunkSize = maxWithdrawAmount;
         uint256 minAmount = minWithdrawAmount;
-        while (amount > 0) {
+        if (amount == 0 || amount < minAmount) revert InvalidWithdrawalAmount();
+        uint256 chunkSize = maxWithdrawAmount;
+        requestIds = new uint256[]((amount + chunkSize - 1) / chunkSize);
+        for (uint256 i = 0; i < requestIds.length; i++) {
             uint256 chunk = amount;
             if (amount > chunkSize) chunk = amount - chunkSize < minAmount ? amount - minAmount : chunkSize;
-            if (chunk < minAmount) revert InvalidWithdrawalAmount();
             uint256 share = sharesForAmount(chunk);
             if (share == 0) revert InvalidShareAmount();
 
-            uint256 id = _requestWithdraw(recipient, chunk, share, SourceOfFunds.EETH);
-            if (requestId == 0) requestId = id;
+            requestIds[i] = _requestWithdraw(recipient, chunk, share, SourceOfFunds.EETH);
             amount -= chunk;
         }
     }
 
     /**
-     * @notice request withdraw from pool with signed permit data and receive a WithdrawRequestNFT
+     * @notice request withdraw from pool with signed permit data and receive WithdrawRequestNFTs
      * @param _owner The address of the owner
      * @param _amount The amount of ETH to withdraw
      * @param _permit The permit data to approve transfer of eETH
-     * @return uint256 The requestId of the WithdrawRequestNFT
+     * @return uint256[] The requestIds of the WithdrawRequestNFTs, in order
      * @dev accepts PermitInput signed data to approve transfer of eETH (EIP-2612) so withdraw request can happen in 1 tx
      */
-    function requestWithdrawWithPermit(address _owner, uint256 _amount, PermitInput calldata _permit) external returns (uint256)
+    function requestWithdrawWithPermit(address _owner, uint256 _amount, PermitInput calldata _permit) external returns (uint256[] memory)
     {
         try eETH.permit(msg.sender, address(this), _permit.value, _permit.deadline, _permit.v, _permit.r, _permit.s) {} catch {}
         return requestWithdraw(_owner, _amount);

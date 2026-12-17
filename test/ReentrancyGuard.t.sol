@@ -89,7 +89,7 @@ contract ReentrancyGuardTest is TestSetup {
 
         vm.startPrank(alice);
         eETHInstance.approve(address(liquidityPoolInstance), amount);
-        requestId = liquidityPoolInstance.requestWithdraw(address(attacker), amount);
+        requestId = liquidityPoolInstance.requestWithdraw(address(attacker), amount)[0];
         vm.stopPrank();
 
         _finalizeWithdrawalRequest(requestId);
@@ -103,7 +103,7 @@ contract ReentrancyGuardTest is TestSetup {
 
         vm.startPrank(alice);
         eETHInstance.approve(address(liquidityPoolInstance), 1 ether);
-        uint256 rid = liquidityPoolInstance.requestWithdraw(alice, 1 ether);
+        uint256 rid = liquidityPoolInstance.requestWithdraw(alice, 1 ether)[0];
         vm.stopPrank();
         _finalizeWithdrawalRequest(rid);
 

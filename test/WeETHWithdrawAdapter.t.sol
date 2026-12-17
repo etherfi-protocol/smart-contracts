@@ -323,14 +323,14 @@ contract WeETHWithdrawAdapterTest is TestSetup {
         uint256 eEthAmount = weEthInstance.getEETHByWeETH(weEthAmount);
 
         vm.prank(bob);
-        uint256 firstId = adapter.requestWithdraw(weEthAmount, bob);
+        uint256[] memory requestIds = adapter.requestWithdraw(weEthAmount, bob);
 
-        assertEq(withdrawRequestNFTInstance.nextRequestId(), firstId + 3, "chunk count");
+        assertEq(requestIds.length, 3, "chunk count");
         uint256 total;
         for (uint256 i = 0; i < 3; i++) {
-            uint256 amount = withdrawRequestNFTInstance.getRequest(firstId + i).amountOfEEth;
+            uint256 amount = withdrawRequestNFTInstance.getRequest(requestIds[i]).amountOfEEth;
             if (i < 2) assertEq(amount, max, "full chunk");
-            assertEq(withdrawRequestNFTInstance.ownerOf(firstId + i), bob, "chunk recipient");
+            assertEq(withdrawRequestNFTInstance.ownerOf(requestIds[i]), bob, "chunk recipient");
             total += amount;
         }
         assertEq(total, eEthAmount, "chunks sum to unwrapped eETH");
