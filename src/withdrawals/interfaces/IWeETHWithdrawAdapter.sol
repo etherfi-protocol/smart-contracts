@@ -16,23 +16,23 @@ interface IWeETHWithdrawAdapter {
     /**
      * @notice Request withdrawal using weETH tokens
      * @param weETHAmount Amount of weETH to withdraw
-     * @param recipient Address that will receive the WithdrawRequestNFT
-     * @return requestId The ID of the created withdrawal request
+     * @param recipient Address that will receive the WithdrawRequestNFTs
+     * @return requestIds The IDs of the created withdrawal requests, in order
      */
-    function requestWithdraw(uint256 weETHAmount, address recipient) external returns (uint256 requestId);
+    function requestWithdraw(uint256 weETHAmount, address recipient) external returns (uint256[] memory requestIds);
 
     /**
      * @notice Request withdrawal using weETH tokens with permit (gasless approval)
      * @param weETHAmount Amount of weETH to withdraw
      * @param recipient Address that will receive the WithdrawRequestNFT
      * @param permit Permit data for weETH approval
-     * @return requestId The ID of the created withdrawal request
+     * @return requestIds The IDs of the created withdrawal requests, in order
      */
     function requestWithdrawWithPermit(
         uint256 weETHAmount, 
         address recipient, 
         PermitInput calldata permit
-    ) external returns (uint256 requestId);
+    ) external returns (uint256[] memory requestIds);
 
 
 

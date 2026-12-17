@@ -64,6 +64,7 @@ import "@scripts/deploys/Deployed.s.sol";
 
 import "@etherfi/deposits/DepositAdapter.sol";
 import "@etherfi/withdrawals/interfaces/IWeETHWithdrawAdapter.sol";
+import "@etherfi/withdrawals/WeETHWithdrawAdapter.sol";
 import "@etherfi/withdrawals/PriorityWithdrawalQueue.sol";
 import "@etherfi/governance/Blacklister.sol";
 import "@tests/common/PlaceholderImpl.sol";
@@ -771,6 +772,18 @@ contract TestSetup is Test, ContractCodeChecker, DepositDataGeneration {
         liquidityPoolInstance.setMaxWithdrawAmount(1000 ether);
         liquidityPoolInstance.setMinWithdrawAmount(0.001 ether);
         vm.stopPrank();
+
+        // The upgraded LP's requestWithdraw returns uint256[]; the live WeETHWithdrawAdapter still decodes a
+        // single uint256, so it is upgraded alongside the pool, as in the real batch.
+        address newWeEthWithdrawAdapterImpl = address(new WeETHWithdrawAdapter(
+            address(weEthInstance),
+            address(eETHInstance),
+            address(liquidityPoolInstance),
+            address(roleRegistryInstance),
+            address(blacklisterInstance)
+        ));
+        vm.prank(_roleRegOwner);
+        WeETHWithdrawAdapter(address(weEthWithdrawAdapterInstance)).upgradeTo(newWeEthWithdrawAdapterImpl);
 
         // PR #385: disable the new per-rebase caps for generic fork tests (some rebase a
         // few % of TVL, above the 25bps default). Dedicated tests set explicit values.
