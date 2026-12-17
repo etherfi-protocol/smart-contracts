@@ -2202,4 +2202,39 @@ contract LiquidityPoolTest is TestSetup {
 
         assertEq(withdrawRequestNFTInstance.nextRequestId(), nextIdBefore, "no request created");
     }
+
+    /// @dev For any amount and any max with max >= 2 * min: the chunk count is ceil(amount / max), every chunk
+    ///      is within [min, max], the chunks sum to the amount, and ids are consecutive and owned by the recipient.
+    function testFuzz_requestWithdraw_split(uint256 amount, uint256 max) public {
+        uint256 min = liquidityPoolInstance.minWithdrawAmount();
+        max = bound(max, 2 * min, 2000 ether);
+        amount = bound(amount, min, 30 * max);
+        vm.prank(alice);
+        liquidityPoolInstance.setMaxWithdrawAmount(max);
+
+        uint256[] memory ids = _requestSplit(amount);
+
+        assertEq(ids.length, (amount + max - 1) / max, "chunk count");
+        uint256 total;
+        for (uint256 i = 0; i < ids.length; i++) {
+            uint256 chunk = withdrawRequestNFTInstance.getRequest(ids[i]).amountOfEEth;
+            assertGe(chunk, min, "chunk >= min");
+            assertLe(chunk, max, "chunk <= max");
+            if (i > 0) assertEq(ids[i], ids[i - 1] + 1, "consecutive ids");
+            assertEq(withdrawRequestNFTInstance.ownerOf(ids[i]), bob, "recipient");
+            total += chunk;
+        }
+        assertEq(total, amount, "chunks sum to amount");
+    }
+
+    function testFuzz_requestWithdraw_belowMin_reverts(uint256 amount) public {
+        amount = bound(amount, 1, liquidityPoolInstance.minWithdrawAmount() - 1);
+        vm.deal(bob, 1 ether);
+        vm.startPrank(bob);
+        liquidityPoolInstance.deposit{value: 1 ether}();
+        eETHInstance.approve(address(liquidityPoolInstance), amount);
+        vm.expectRevert(LiquidityPool.InvalidWithdrawalAmount.selector);
+        liquidityPoolInstance.requestWithdraw(bob, amount);
+        vm.stopPrank();
+    }
 }
