@@ -1463,18 +1463,6 @@ contract LiquidityPoolTest is TestSetup {
         vm.stopPrank();
     }
 
-    function test_RequestWithdrawFailsIfAmountExceedsUint96() public {
-        uint256 tooLargeAmount = uint256(type(uint96).max) + 1;
-        vm.deal(alice, tooLargeAmount);
-        
-        vm.startPrank(alice);
-        liquidityPoolInstance.deposit{value: tooLargeAmount}();
-        eETHInstance.approve(address(liquidityPoolInstance), tooLargeAmount);
-        vm.expectRevert(LiquidityPool.InvalidWithdrawalAmount.selector);
-        liquidityPoolInstance.requestWithdraw(alice, tooLargeAmount);
-        vm.stopPrank();
-    }
-
     function test_UnregisterValidatorSpawnerWhenNotRegistered() public {
         vm.startPrank(alice);
         vm.expectRevert(LiquidityPool.NotRegistered.selector);
@@ -2016,24 +2004,9 @@ contract LiquidityPoolTest is TestSetup {
         assertEq(request.amountOfEEth, amt, "maxWithdrawAmount request should be created");
     }
 
-    function test_requestWithdraw_aboveMax_reverts() public {
-        uint96 amt = uint96(liquidityPoolInstance.maxWithdrawAmount()) + 1;
-
-        vm.deal(bob, uint256(amt) + 1 ether);
-        vm.startPrank(bob);
-        liquidityPoolInstance.deposit{value: uint256(amt) + 1 ether}();
-        eETHInstance.approve(address(liquidityPoolInstance), amt);
-        vm.expectRevert(LiquidityPool.InvalidWithdrawalAmount.selector);
-        liquidityPoolInstance.requestWithdraw(bob, amt);
-        vm.stopPrank();
-    }
-
-    /// @dev Via the user-facing `requestWithdraw`:
-    ///        - dust (< MIN) reverts with InvalidWithdrawalAmount
-    ///        - large (> MAX) still reverts with InvalidWithdrawalAmount
-    function test_requestWithdraw_userFlow_dustRevertsWithInvalidWithdrawalAmount_largeRevertsWithInvalidWithdrawalAmount() public {
+    /// @dev Via the user-facing `requestWithdraw`, dust (< MIN) reverts with InvalidWithdrawalAmount
+    function test_requestWithdraw_userFlow_dustRevertsWithInvalidWithdrawalAmount() public {
         uint256 dust = liquidityPoolInstance.minWithdrawAmount() - 1;
-        uint256 large = liquidityPoolInstance.maxWithdrawAmount() + 1 ether;
 
         vm.deal(bob, dust);
         vm.startPrank(bob);
@@ -2043,9 +2016,6 @@ contract LiquidityPoolTest is TestSetup {
 
         vm.expectRevert(LiquidityPool.InvalidWithdrawalAmount.selector);
         liquidityPoolInstance.requestWithdraw(bob, dust);
-
-        vm.expectRevert(LiquidityPool.InvalidWithdrawalAmount.selector);
-        liquidityPoolInstance.requestWithdraw(bob, large);
         vm.stopPrank();
     }
 
@@ -2143,61 +2113,54 @@ contract LiquidityPoolTest is TestSetup {
     }
 
     //--------------------------------------------------------------------------------------
-    //------------------------  CHUNKED WITHDRAW REQUEST TESTS  ----------------------------
+    //--------------------  REQUESTS ABOVE MAX ARE SPLIT INTO CHUNKS  ----------------------
     //--------------------------------------------------------------------------------------
 
-    function _requestInChunks(uint256 amount) internal returns (uint256[] memory requestIds) {
+    function _requestSplit(uint256 amount) internal returns (uint256 firstId) {
         vm.deal(bob, amount + 1 ether);
         vm.startPrank(bob);
         liquidityPoolInstance.deposit{value: amount + 1 ether}();
         eETHInstance.approve(address(liquidityPoolInstance), amount);
-        requestIds = liquidityPoolInstance.requestWithdrawInChunks(bob, amount);
+        firstId = liquidityPoolInstance.requestWithdraw(bob, amount);
         vm.stopPrank();
     }
 
-    function _assertChunks(uint256[] memory requestIds, uint256[] memory expected) internal view {
-        assertEq(requestIds.length, expected.length, "chunk count");
+    /// @dev Requests are minted with consecutive ids starting at `firstId`
+    function _assertChunks(uint256 firstId, uint256[] memory expected) internal view {
+        assertEq(withdrawRequestNFTInstance.nextRequestId(), firstId + expected.length, "chunk count");
         for (uint256 i = 0; i < expected.length; i++) {
-            WithdrawRequestNFT.WithdrawRequest memory request = withdrawRequestNFTInstance.getRequest(requestIds[i]);
+            WithdrawRequestNFT.WithdrawRequest memory request = withdrawRequestNFTInstance.getRequest(firstId + i);
             assertEq(request.amountOfEEth, expected[i], "chunk amount");
-            assertEq(withdrawRequestNFTInstance.ownerOf(requestIds[i]), bob, "chunk recipient");
-            if (i > 0) assertEq(requestIds[i], requestIds[i - 1] + 1, "chunk ids are consecutive");
+            assertEq(withdrawRequestNFTInstance.ownerOf(firstId + i), bob, "chunk recipient");
         }
     }
 
-    function test_requestWithdrawInChunks_belowMax_singleRequest() public {
+    function test_requestWithdraw_belowMax_singleRequest() public {
         uint256[] memory expected = new uint256[](1);
         expected[0] = 500 ether;
-        _assertChunks(_requestInChunks(500 ether), expected);
+        _assertChunks(_requestSplit(500 ether), expected);
     }
 
-    function test_requestWithdrawInChunks_atMax_singleRequest() public {
-        uint256 max = liquidityPoolInstance.maxWithdrawAmount();
-        uint256[] memory expected = new uint256[](1);
-        expected[0] = max;
-        _assertChunks(_requestInChunks(max), expected);
-    }
-
-    function test_requestWithdrawInChunks_exactMultiple() public {
+    function test_requestWithdraw_exactMultipleOfMax_splits() public {
         uint256 max = liquidityPoolInstance.maxWithdrawAmount();
         uint256[] memory expected = new uint256[](3);
         expected[0] = max;
         expected[1] = max;
         expected[2] = max;
-        _assertChunks(_requestInChunks(3 * max), expected);
+        _assertChunks(_requestSplit(3 * max), expected);
     }
 
-    function test_requestWithdrawInChunks_withRemainder() public {
+    function test_requestWithdraw_aboveMaxWithRemainder_splits() public {
         // 2,500 ETH with a 1,000 ETH max -> 1,000 + 1,000 + 500
         assertEq(liquidityPoolInstance.maxWithdrawAmount(), 1000 ether);
         uint256[] memory expected = new uint256[](3);
         expected[0] = 1000 ether;
         expected[1] = 1000 ether;
         expected[2] = 500 ether;
-        _assertChunks(_requestInChunks(2500 ether), expected);
+        _assertChunks(_requestSplit(2500 ether), expected);
     }
 
-    function test_requestWithdrawInChunks_remainderBelowMin_revertsWithNoRequests() public {
+    function test_requestWithdraw_remainderBelowMin_revertsWithNoRequests() public {
         uint256 amount = liquidityPoolInstance.maxWithdrawAmount() + liquidityPoolInstance.minWithdrawAmount() - 1;
         vm.deal(bob, amount + 1 ether);
         vm.startPrank(bob);
@@ -2207,32 +2170,25 @@ contract LiquidityPoolTest is TestSetup {
         uint256 balanceBefore = eETHInstance.balanceOf(bob);
 
         vm.expectRevert(LiquidityPool.InvalidWithdrawalAmount.selector);
-        liquidityPoolInstance.requestWithdrawInChunks(bob, amount);
+        liquidityPoolInstance.requestWithdraw(bob, amount);
         vm.stopPrank();
 
         assertEq(withdrawRequestNFTInstance.nextRequestId(), nextIdBefore, "no request created");
         assertEq(eETHInstance.balanceOf(bob), balanceBefore, "no eETH moved");
     }
 
-    function test_requestWithdrawInChunks_zero_reverts() public {
-        vm.prank(bob);
-        vm.expectRevert(LiquidityPool.InvalidWithdrawalAmount.selector);
-        liquidityPoolInstance.requestWithdrawInChunks(bob, 0);
-    }
+    function test_requestWithdraw_aboveBalance_revertsWithNoRequests() public {
+        // the first 1,000 ETH chunk fits the balance, the second does not; nothing is kept
+        vm.deal(bob, 1500 ether);
+        vm.startPrank(bob);
+        liquidityPoolInstance.deposit{value: 1500 ether}();
+        eETHInstance.approve(address(liquidityPoolInstance), 2500 ether);
+        uint256 nextIdBefore = withdrawRequestNFTInstance.nextRequestId();
 
-    function test_requestWithdrawInChunks_blockedByPauseContractUntil() public {
-        vm.deal(bob, 1 ether);
-        vm.prank(bob);
-        liquidityPoolInstance.deposit{value: 1 ether}();
+        vm.expectRevert();
+        liquidityPoolInstance.requestWithdraw(bob, 2500 ether);
+        vm.stopPrank();
 
-        _grantLpPauseUntilRoles();
-        vm.prank(lpPauseUntilPauser);
-        liquidityPoolInstance.pauseUntil();
-
-        vm.prank(bob);
-        vm.expectRevert(
-            abi.encodeWithSelector(PausableUntil.ContractPausedUntil.selector, _lpPausedUntil())
-        );
-        liquidityPoolInstance.requestWithdrawInChunks(bob, 1 ether);
+        assertEq(withdrawRequestNFTInstance.nextRequestId(), nextIdBefore, "no request created");
     }
 }

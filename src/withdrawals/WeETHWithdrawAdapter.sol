@@ -122,30 +122,8 @@ contract WeETHWithdrawAdapter is
         
         // Create withdrawal request through LiquidityPool
         requestId = liquidityPool.requestWithdraw(recipient, eETHAmount);
-
+                
         return requestId;
-    }
-
-    /**
-     * @notice Request withdrawal of any size using weETH, split into requests of at most the pool's max withdraw amount
-     * @param weETHAmount Amount of weETH to withdraw
-     * @param recipient Address that will receive the WithdrawRequestNFTs
-     * @return requestIds The IDs of the created withdrawal requests, in order
-     */
-    function requestWithdrawInChunks(uint256 weETHAmount, address recipient)
-        external
-        whenNotPaused
-        nonBlacklisted
-        returns (uint256[] memory requestIds)
-    {
-        if (weETHAmount == 0) revert ZeroAmount();
-        if (recipient == address(0)) revert ZeroAddress();
-
-        IERC20(address(weETH)).safeTransferFrom(msg.sender, address(this), weETHAmount);
-        uint256 eETHAmount = weETH.unwrap(weETHAmount);
-        IERC20(address(eETH)).safeIncreaseAllowance(address(liquidityPool), eETHAmount);
-
-        return liquidityPool.requestWithdrawInChunks(recipient, eETHAmount);
     }
 
     /**

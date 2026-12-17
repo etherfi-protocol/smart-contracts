@@ -288,30 +288,24 @@ contract LiquidityPool is Initializable, DeprecatedOZOwnable, UUPSUpgradeable, R
      * @notice request withdraw from pool and receive a WithdrawRequestNFT
      * @param recipient The address of the recipient
      * @param amount The amount of ETH to withdraw
-     * @return uint256 The requestId of the WithdrawRequestNFT
-     * @dev Transfers the amount of eETH from msg.senders account to the WithdrawRequestNFT contract & mints an NFT to the msg.sender
+     * @return requestId The requestId of the first WithdrawRequestNFT
+     * @dev Transfers the amount of eETH from msg.senders account to the WithdrawRequestNFT contract & mints an NFT to the recipient.
+     *      An amount above maxWithdrawAmount is split into maxWithdrawAmount requests plus the remainder
+     *      (e.g. 2,500 ETH with a 1,000 ETH max becomes 1,000 + 1,000 + 500), minted with consecutive requestIds.
+     *      A remainder below minWithdrawAmount reverts the whole request.
      */
-    function requestWithdraw(address recipient, uint256 amount) public nonReentrant whenNotPaused nonBlacklisted returns (uint256) {
-        blacklister.nonBlacklisted(recipient);
-        return _requestWithdrawChecked(recipient, amount);
-    }
-
-    /**
-     * @notice request withdraw of any size, split into requests of at most maxWithdrawAmount each
-     * @param recipient The address of the recipient
-     * @param amount The total amount of ETH to withdraw
-     * @return requestIds The requestIds of the WithdrawRequestNFTs, in order
-     * @dev e.g. 2,500 ETH with a 1,000 ETH max becomes 1,000 + 1,000 + 500. All chunks are requested in one
-     *      transaction, so a chunk that fails (e.g. a remainder below minWithdrawAmount) reverts the whole request.
-     */
-    function requestWithdrawInChunks(address recipient, uint256 amount) public nonReentrant whenNotPaused nonBlacklisted returns (uint256[] memory requestIds) {
+    function requestWithdraw(address recipient, uint256 amount) public nonReentrant whenNotPaused nonBlacklisted returns (uint256 requestId) {
         blacklister.nonBlacklisted(recipient);
         if (amount == 0) revert InvalidWithdrawalAmount();
         uint256 chunkSize = maxWithdrawAmount;
-        requestIds = new uint256[]((amount + chunkSize - 1) / chunkSize);
-        for (uint256 i = 0; i < requestIds.length; i++) {
+        while (amount > 0) {
             uint256 chunk = amount > chunkSize ? chunkSize : amount;
-            requestIds[i] = _requestWithdrawChecked(recipient, chunk);
+            if (chunk < minWithdrawAmount) revert InvalidWithdrawalAmount();
+            uint256 share = sharesForAmount(chunk);
+            if (share == 0) revert InvalidShareAmount();
+
+            uint256 id = _requestWithdraw(recipient, chunk, share, SourceOfFunds.EETH);
+            if (requestId == 0) requestId = id;
             amount -= chunk;
         }
     }
@@ -574,21 +568,6 @@ contract LiquidityPool is Initializable, DeprecatedOZOwnable, UUPSUpgradeable, R
         _checkTotalValueInLp();
 
         return share;
-    }
-
-    /**
-     * @notice Checks one withdraw request against the min/max bounds, then requests it
-     * @param recipient The address of the recipient
-     * @param amount The amount of eETH to withdraw
-     * @return The requestId of the WithdrawRequestNFT
-     */
-    function _requestWithdrawChecked(address recipient, uint256 amount) internal returns (uint256) {
-        if (amount == 0) revert InvalidWithdrawalAmount();
-        if (amount < minWithdrawAmount || amount > maxWithdrawAmount) revert InvalidWithdrawalAmount();
-        uint256 share = sharesForAmount(amount);
-        if (share == 0) revert InvalidShareAmount();
-
-        return _requestWithdraw(recipient, amount, share, SourceOfFunds.EETH);
     }
 
     /**
