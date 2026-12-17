@@ -293,12 +293,27 @@ contract LiquidityPool is Initializable, DeprecatedOZOwnable, UUPSUpgradeable, R
      */
     function requestWithdraw(address recipient, uint256 amount) public nonReentrant whenNotPaused nonBlacklisted returns (uint256) {
         blacklister.nonBlacklisted(recipient);
-        if (amount == 0) revert InvalidWithdrawalAmount();
-        if (amount < minWithdrawAmount || amount > maxWithdrawAmount) revert InvalidWithdrawalAmount();
-        uint256 share = sharesForAmount(amount);
-        if (share == 0) revert InvalidShareAmount();
+        return _requestWithdrawChecked(recipient, amount);
+    }
 
-        return _requestWithdraw(recipient, amount, share, SourceOfFunds.EETH);
+    /**
+     * @notice request withdraw of any size, split into requests of at most maxWithdrawAmount each
+     * @param recipient The address of the recipient
+     * @param amount The total amount of ETH to withdraw
+     * @return requestIds The requestIds of the WithdrawRequestNFTs, in order
+     * @dev e.g. 2,500 ETH with a 1,000 ETH max becomes 1,000 + 1,000 + 500. All chunks are requested in one
+     *      transaction, so a chunk that fails (e.g. a remainder below minWithdrawAmount) reverts the whole request.
+     */
+    function requestWithdrawInChunks(address recipient, uint256 amount) public nonReentrant whenNotPaused nonBlacklisted returns (uint256[] memory requestIds) {
+        blacklister.nonBlacklisted(recipient);
+        if (amount == 0) revert InvalidWithdrawalAmount();
+        uint256 chunkSize = maxWithdrawAmount;
+        requestIds = new uint256[]((amount + chunkSize - 1) / chunkSize);
+        for (uint256 i = 0; i < requestIds.length; i++) {
+            uint256 chunk = amount > chunkSize ? chunkSize : amount;
+            requestIds[i] = _requestWithdrawChecked(recipient, chunk);
+            amount -= chunk;
+        }
     }
 
     /**
@@ -559,6 +574,21 @@ contract LiquidityPool is Initializable, DeprecatedOZOwnable, UUPSUpgradeable, R
         _checkTotalValueInLp();
 
         return share;
+    }
+
+    /**
+     * @notice Checks one withdraw request against the min/max bounds, then requests it
+     * @param recipient The address of the recipient
+     * @param amount The amount of eETH to withdraw
+     * @return The requestId of the WithdrawRequestNFT
+     */
+    function _requestWithdrawChecked(address recipient, uint256 amount) internal returns (uint256) {
+        if (amount == 0) revert InvalidWithdrawalAmount();
+        if (amount < minWithdrawAmount || amount > maxWithdrawAmount) revert InvalidWithdrawalAmount();
+        uint256 share = sharesForAmount(amount);
+        if (share == 0) revert InvalidShareAmount();
+
+        return _requestWithdraw(recipient, amount, share, SourceOfFunds.EETH);
     }
 
     /**

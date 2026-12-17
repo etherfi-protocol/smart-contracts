@@ -314,4 +314,30 @@ contract WeETHWithdrawAdapterTest is TestSetup {
             address(0)
         );
     }
+
+    function test_requestWithdrawInChunks_splitsAtPoolMax() public {
+        uint256 max = liquidityPoolInstance.maxWithdrawAmount();
+        _setupUserWithWeETH(bob, 2 * max + 500 ether, type(uint256).max);
+        uint256 weEthAmount = weEthInstance.getWeETHByeETH(2 * max + 500 ether);
+        uint256 eEthAmount = weEthInstance.getEETHByWeETH(weEthAmount);
+
+        vm.prank(bob);
+        uint256[] memory requestIds = adapter.requestWithdrawInChunks(weEthAmount, bob);
+
+        assertEq(requestIds.length, 3, "chunk count");
+        uint256 total;
+        for (uint256 i = 0; i < requestIds.length; i++) {
+            uint256 amount = withdrawRequestNFTInstance.getRequest(requestIds[i]).amountOfEEth;
+            if (i < 2) assertEq(amount, max, "full chunk");
+            assertEq(withdrawRequestNFTInstance.ownerOf(requestIds[i]), bob, "chunk recipient");
+            total += amount;
+        }
+        assertEq(total, eEthAmount, "chunks sum to unwrapped eETH");
+    }
+
+    function test_requestWithdrawInChunks_zero_reverts() public {
+        vm.prank(bob);
+        vm.expectRevert(WeETHWithdrawAdapter.ZeroAmount.selector);
+        adapter.requestWithdrawInChunks(0, bob);
+    }
 }
