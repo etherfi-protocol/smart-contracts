@@ -24,6 +24,8 @@ contract EtherFiRedemptionManagerTest is TestSetup {
         vm.startPrank(roleRegistryInstance.owner());
         // ETHERFI_REDEMPTION_MANAGER_ADMIN_ROLE consolidated into OPERATION_TIMELOCK_ROLE
         roleRegistryInstance.grantRole(roleRegistryInstance.OPERATION_TIMELOCK_ROLE(), op_admin);
+        // Limit setters are direction-gated: lowering needs the operating multisig (#507).
+        roleRegistryInstance.grantRole(roleRegistryInstance.OPERATION_MULTISIG_ROLE(), op_admin);
         vm.stopPrank();
         uint32 timeBoundCapRefreshInterval = liquifierInstance.timeBoundCapRefreshInterval();
         vm.warp(block.timestamp + timeBoundCapRefreshInterval + 1);
