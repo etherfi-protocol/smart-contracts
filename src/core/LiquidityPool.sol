@@ -292,15 +292,18 @@ contract LiquidityPool is Initializable, DeprecatedOZOwnable, UUPSUpgradeable, R
      * @dev Transfers the amount of eETH from msg.senders account to the WithdrawRequestNFT contract & mints an NFT to the recipient.
      *      An amount above maxWithdrawAmount is split into maxWithdrawAmount requests plus the remainder
      *      (e.g. 2,500 ETH with a 1,000 ETH max becomes 1,000 + 1,000 + 500), minted with consecutive requestIds.
-     *      A remainder below minWithdrawAmount reverts the whole request.
+     *      A remainder below minWithdrawAmount is topped up to the minimum from the chunk before it
+     *      (e.g. 1,000.00001 ETH becomes 999.99901 + 0.001). A total below minWithdrawAmount reverts.
      */
     function requestWithdraw(address recipient, uint256 amount) public nonReentrant whenNotPaused nonBlacklisted returns (uint256 requestId) {
         blacklister.nonBlacklisted(recipient);
         if (amount == 0) revert InvalidWithdrawalAmount();
         uint256 chunkSize = maxWithdrawAmount;
+        uint256 minAmount = minWithdrawAmount;
         while (amount > 0) {
-            uint256 chunk = amount > chunkSize ? chunkSize : amount;
-            if (chunk < minWithdrawAmount) revert InvalidWithdrawalAmount();
+            uint256 chunk = amount;
+            if (amount > chunkSize) chunk = amount - chunkSize < minAmount ? amount - minAmount : chunkSize;
+            if (chunk < minAmount) revert InvalidWithdrawalAmount();
             uint256 share = sharesForAmount(chunk);
             if (share == 0) revert InvalidShareAmount();
 

@@ -2160,21 +2160,33 @@ contract LiquidityPoolTest is TestSetup {
         _assertChunks(_requestSplit(2500 ether), expected);
     }
 
-    function test_requestWithdraw_remainderBelowMin_revertsWithNoRequests() public {
-        uint256 amount = liquidityPoolInstance.maxWithdrawAmount() + liquidityPoolInstance.minWithdrawAmount() - 1;
-        vm.deal(bob, amount + 1 ether);
-        vm.startPrank(bob);
-        liquidityPoolInstance.deposit{value: amount + 1 ether}();
-        eETHInstance.approve(address(liquidityPoolInstance), amount);
-        uint256 nextIdBefore = withdrawRequestNFTInstance.nextRequestId();
-        uint256 balanceBefore = eETHInstance.balanceOf(bob);
+    function test_requestWithdraw_remainderAtMin_splits() public {
+        // 1,000.001 ETH -> 1,000 + 0.001
+        uint256 max = liquidityPoolInstance.maxWithdrawAmount();
+        uint256 min = liquidityPoolInstance.minWithdrawAmount();
+        uint256[] memory expected = new uint256[](2);
+        expected[0] = max;
+        expected[1] = min;
+        _assertChunks(_requestSplit(max + min), expected);
+    }
 
-        vm.expectRevert(LiquidityPool.InvalidWithdrawalAmount.selector);
-        liquidityPoolInstance.requestWithdraw(bob, amount);
-        vm.stopPrank();
+    function test_requestWithdraw_remainderBelowMin_toppedUpFromPreviousChunk() public {
+        // 1,000.00001 ETH -> 999.99901 + 0.001
+        assertEq(liquidityPoolInstance.maxWithdrawAmount(), 1000 ether);
+        assertEq(liquidityPoolInstance.minWithdrawAmount(), 0.001 ether);
+        uint256[] memory expected = new uint256[](2);
+        expected[0] = 999.99901 ether;
+        expected[1] = 0.001 ether;
+        _assertChunks(_requestSplit(1000.00001 ether), expected);
+    }
 
-        assertEq(withdrawRequestNFTInstance.nextRequestId(), nextIdBefore, "no request created");
-        assertEq(eETHInstance.balanceOf(bob), balanceBefore, "no eETH moved");
+    function test_requestWithdraw_remainderBelowMin_afterSeveralChunks() public {
+        // 2,000.0000001 ETH -> 1,000 + 999.9990001 + 0.001
+        uint256[] memory expected = new uint256[](3);
+        expected[0] = 1000 ether;
+        expected[1] = 999.9990001 ether;
+        expected[2] = 0.001 ether;
+        _assertChunks(_requestSplit(2000.0000001 ether), expected);
     }
 
     function test_requestWithdraw_aboveBalance_revertsWithNoRequests() public {
