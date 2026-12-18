@@ -43,6 +43,8 @@ contract EtherFiRedemptionManager is Initializable, DeprecatedOZPausable, Pausab
     //---------------------------------  STATE-VARIABLES  ----------------------------------
     //--------------------------------------------------------------------------------------
     mapping(address => RedemptionInfo) public tokenToRedemptionInfo;
+    /// @notice Callers that pay no exit fee when redeeming to stETH (ETH redemptions still pay)
+    mapping(address => bool) public stEthFeeExempt;
 
     //--------------------------------------------------------------------------------------
     //---------------------------------  IMMUTABLES  --------------------------------------
@@ -75,6 +77,7 @@ contract EtherFiRedemptionManager is Initializable, DeprecatedOZPausable, Pausab
     //--------------------------------------------------------------------------------------
     event Redeemed(address indexed receiver, uint256 redemptionAmount, uint256 feeAmountToTreasury, uint256 feeAmountToStakers, address token);
     event DustSwept(address indexed token, address indexed to, uint256 amount);
+    event StEthFeeExemptionUpdated(address indexed account, bool exempt);
 
     //--------------------------------------------------------------------------------------
     //---------------------------------  ERRORS  -------------------------------------------
@@ -213,10 +216,12 @@ contract EtherFiRedemptionManager is Initializable, DeprecatedOZPausable, Pausab
      * @notice Sets the maximum size of the bucket that can be consumed in a given time period.
      * @param capacity The capacity of the bucket.
      * @param token The token to set the capacity for
+     * @dev Lowering is instant for the operating multisig; raising needs the operating timelock
      */
-    function setCapacity(uint256 capacity, address token) external onlyOperatingTimelock {
+    function setCapacity(uint256 capacity, address token) external {
         // max capacity = max(uint64) * 1e12 ~= 16 * 1e18 * 1e12 = 16 * 1e12 ether, which is practically enough
         uint64 bucketUnit = _convertToBucketUnit(capacity, Math.Rounding.Down);
+        _onlyLimitChange(bucketUnit > tokenToRedemptionInfo[token].limit.capacity);
         BucketLimiter.setCapacity(tokenToRedemptionInfo[token].limit, bucketUnit);
     }
 
@@ -224,10 +229,12 @@ contract EtherFiRedemptionManager is Initializable, DeprecatedOZPausable, Pausab
      * @notice Sets the rate at which the bucket is refilled per second.
      * @param refillRate The rate at which the bucket is refilled per second.
      * @param token The token to set the refill rate for
+     * @dev Lowering is instant for the operating multisig; raising needs the operating timelock
      */
-    function setRefillRatePerSecond(uint256 refillRate, address token) external onlyOperatingTimelock {
+    function setRefillRatePerSecond(uint256 refillRate, address token) external {
         // max refillRate = max(uint64) * 1e12 ~= 16 * 1e18 * 1e12 = 16 * 1e12 ether per second, which is practically enough
         uint64 bucketUnit = _convertToBucketUnit(refillRate, Math.Rounding.Down);
+        _onlyLimitChange(bucketUnit > tokenToRedemptionInfo[token].limit.refillRate);
         BucketLimiter.setRefillRate(tokenToRedemptionInfo[token].limit, bucketUnit);
     }
 
@@ -245,9 +252,12 @@ contract EtherFiRedemptionManager is Initializable, DeprecatedOZPausable, Pausab
      * @notice Sets the low watermark in basis points of the total value of the liquidity pool.
      * @param _lowWatermarkInBpsOfTvl The low watermark in basis points of the total value of the liquidity pool.
      * @param token The token to set the low watermark for (ETH or stETH).
+     * @dev Raising is instant for the operating multisig; lowering needs the operating timelock
      */
-    function setLowWatermarkInBpsOfTvl(uint16 _lowWatermarkInBpsOfTvl, address token) external onlyOperatingTimelock {
+    function setLowWatermarkInBpsOfTvl(uint16 _lowWatermarkInBpsOfTvl, address token) external {
         if (_lowWatermarkInBpsOfTvl > maxLowWatermarkInBpsOfTvl) revert ExceedsMaxLowWatermark();
+        // a lower watermark keeps less ETH in reserve, so lowering it is the loosening direction
+        _onlyLimitChange(_lowWatermarkInBpsOfTvl < tokenToRedemptionInfo[token].lowWatermarkInBpsOfTvl);
         tokenToRedemptionInfo[token].lowWatermarkInBpsOfTvl = _lowWatermarkInBpsOfTvl;
     }
 
@@ -259,6 +269,21 @@ contract EtherFiRedemptionManager is Initializable, DeprecatedOZPausable, Pausab
     function setExitFeeSplitToTreasuryInBps(uint16 _exitFeeSplitToTreasuryInBps, address token) external onlyOperatingTimelock {
         if (_exitFeeSplitToTreasuryInBps > maxExitFeeSplitToTreasuryInBps) revert ExceedsMaxExitFeeSplit();
         tokenToRedemptionInfo[token].exitFeeSplitToTreasuryInBps = _exitFeeSplitToTreasuryInBps;
+    }
+
+    /**
+     * @notice Adds or removes a caller from the stETH exit-fee exemption list.
+     * @param account The caller whose stETH redemptions are fee-exempt
+     * @param exempt True to waive the stETH exit fee for `account`, false to charge it again
+     * @dev Waiving a fee is gated by the operating timelock; charging it again is instant for the
+     *      operating multisig. Each role can only move the list its own way.
+     */
+    function setStEthFeeExempt(address account, bool exempt) external {
+        if (exempt) roleRegistry.onlyOperatingTimelock(msg.sender);
+        else roleRegistry.onlyOperatingMultisig(msg.sender);
+        if (account == address(0)) revert InvalidRecipient();
+        stEthFeeExempt[account] = exempt;
+        emit StEthFeeExemptionUpdated(account, exempt);
     }
 
     /**
@@ -393,7 +418,7 @@ contract EtherFiRedemptionManager is Initializable, DeprecatedOZPausable, Pausab
         if (eEthAmount > eEth.balanceOf(msg.sender)) revert InsufficientBalance();
         if (!canRedeem(eEthAmount, outputToken)) revert ExceededRedeemable();
 
-        (uint256 eEthShares, uint256 eEthAmountToReceiver, uint256 eEthFeeAmountToTreasury, uint256 sharesToBurn, uint256 feeShareToTreasury) = _calcRedemption(eEthAmount, outputToken);
+        (uint256 eEthShares, uint256 eEthAmountToReceiver, uint256 eEthFeeAmountToTreasury, uint256 sharesToBurn, uint256 feeShareToTreasury) = _calcRedemption(eEthAmount, outputToken, msg.sender);
 
         IERC20(address(eEth)).safeTransferFrom(msg.sender, address(this), eEthAmount);
 
@@ -411,7 +436,7 @@ contract EtherFiRedemptionManager is Initializable, DeprecatedOZPausable, Pausab
         if (weEthAmount > weEth.balanceOf(msg.sender)) revert InsufficientBalance();
         if (!canRedeem(eEthAmount, outputToken)) revert ExceededRedeemable();
 
-        (uint256 eEthShares, uint256 eEthAmountToReceiver, uint256 eEthFeeAmountToTreasury, uint256 sharesToBurn, uint256 feeShareToTreasury) = _calcRedemption(eEthAmount, outputToken);
+        (uint256 eEthShares, uint256 eEthAmountToReceiver, uint256 eEthFeeAmountToTreasury, uint256 sharesToBurn, uint256 feeShareToTreasury) = _calcRedemption(eEthAmount, outputToken, msg.sender);
 
         IERC20(address(weEth)).safeTransferFrom(msg.sender, address(this), weEthAmount);
         weEth.unwrap(weEthAmount);
@@ -453,20 +478,32 @@ contract EtherFiRedemptionManager is Initializable, DeprecatedOZPausable, Pausab
      * @notice Calculates the redemption amount.
      * @param ethAmount The amount of ETH to redeem.
      * @param token The token to redeem to (ETH or stETH).
+     * @param account The redeeming caller, whose stETH fee exemption applies.
      * @return eEthShares The amount of eETH shares to redeem.
      * @return eEthAmountToReceiver The amount of ETH to receiver.
      * @return eEthFeeAmountToTreasury The amount of eETH to treasury.
      * @return sharesToBurn The amount of eETH shares to burn.
      * @return feeShareToTreasury The amount of eETH shares to burn for stakers.
      */
-    function _calcRedemption(uint256 ethAmount, address token) internal view returns (uint256 eEthShares, uint256 eEthAmountToReceiver, uint256 eEthFeeAmountToTreasury, uint256 sharesToBurn, uint256 feeShareToTreasury) {
+    function _calcRedemption(uint256 ethAmount, address token, address account) internal view returns (uint256 eEthShares, uint256 eEthAmountToReceiver, uint256 eEthFeeAmountToTreasury, uint256 sharesToBurn, uint256 feeShareToTreasury) {
         eEthShares = liquidityPool.sharesForAmount(ethAmount);
-        eEthAmountToReceiver = liquidityPool.amountForShare(eEthShares.mulDiv(BASIS_POINT_SCALE - tokenToRedemptionInfo[token].exitFeeInBps, BASIS_POINT_SCALE)); // ethShareToReceiver
+        eEthAmountToReceiver = liquidityPool.amountForShare(eEthShares.mulDiv(BASIS_POINT_SCALE - _exitFeeBpsFor(token, account), BASIS_POINT_SCALE)); // ethShareToReceiver
 
         sharesToBurn = liquidityPool.sharesForWithdrawalAmount(eEthAmountToReceiver);
         uint256 eEthShareFee = eEthShares - sharesToBurn;
         feeShareToTreasury = eEthShareFee.mulDiv(tokenToRedemptionInfo[token].exitFeeSplitToTreasuryInBps, BASIS_POINT_SCALE);
         eEthFeeAmountToTreasury = liquidityPool.amountForShare(feeShareToTreasury);
+    }
+
+    /**
+     * @notice The exit fee `account` pays when redeeming to `token`.
+     * @param token The token to redeem to (ETH or stETH).
+     * @param account The redeeming caller.
+     * @return The exit fee in basis points: zero for a stETH-exempt caller redeeming to stETH.
+     */
+    function _exitFeeBpsFor(address token, address account) internal view returns (uint256) {
+        if (token == address(lido) && stEthFeeExempt[account]) return 0;
+        return tokenToRedemptionInfo[token].exitFeeInBps;
     }
 
     /**
@@ -561,6 +598,18 @@ contract EtherFiRedemptionManager is Initializable, DeprecatedOZPausable, Pausab
     function previewRedeem(uint256 shares, address token) public view returns (uint256) {
         uint256 amountInEth = liquidityPool.amountForShare(shares);
         return amountInEth - _fee(amountInEth, tokenToRedemptionInfo[token].exitFeeInBps);
+    }
+
+    /**
+     * @notice Preview taking an exit fee on redeem for a specific caller.
+     * @param account The caller that will redeem.
+     * @param shares The amount of eETH shares to redeem.
+     * @param token The token to redeem to (ETH or stETH).
+     * @return The amount of ETH to receiver after the exit fee `account` pays.
+     */
+    function previewRedeemFor(address account, uint256 shares, address token) external view returns (uint256) {
+        uint256 amountInEth = liquidityPool.amountForShare(shares);
+        return amountInEth - _fee(amountInEth, _exitFeeBpsFor(token, account));
     }
 
     /**

@@ -42,8 +42,7 @@ contract LiquidityPoolTest is TestSetup {
             roleRegistry: address(roleRegistryInstance),
             priorityWithdrawalQueue: pwq,
             blacklister: blacklister,
-            etherFiAdminContract: address(etherFiAdminInstance),
-            membershipManager: address(membershipManagerInstance)
+            etherFiAdminContract: address(etherFiAdminInstance)
         });
     }
 
@@ -168,7 +167,7 @@ contract LiquidityPoolTest is TestSetup {
         uint256 aliceNonce = eETHInstance.nonces(alice);
         // alice priv key = 2
         ILiquidityPool.PermitInput memory permitInputAlice = createPermitInput(2, address(liquidityPoolInstance), 2 ether, aliceNonce, 2**256 - 1, eETHInstance.DOMAIN_SEPARATOR());
-        uint256 aliceReqId = liquidityPoolInstance.requestWithdrawWithPermit(alice, 2 ether, permitInputAlice);
+        uint256 aliceReqId = liquidityPoolInstance.requestWithdrawWithPermit(alice, 2 ether, permitInputAlice)[0];
         vm.stopPrank();
         
         _finalizeWithdrawalRequest(aliceReqId);
@@ -183,7 +182,7 @@ contract LiquidityPoolTest is TestSetup {
         uint256 bobNonce = eETHInstance.nonces(bob);
         // bob priv key = 3
         ILiquidityPool.PermitInput memory permitInputBob = createPermitInput(3, address(liquidityPoolInstance), 2 ether, bobNonce, 2**256 - 1, eETHInstance.DOMAIN_SEPARATOR());
-        uint256 bobReqId = liquidityPoolInstance.requestWithdrawWithPermit(bob, 2 ether, permitInputBob);
+        uint256 bobReqId = liquidityPoolInstance.requestWithdrawWithPermit(bob, 2 ether, permitInputBob)[0];
         vm.stopPrank();
 
         _finalizeWithdrawalRequest(bobReqId);
@@ -769,7 +768,7 @@ contract LiquidityPoolTest is TestSetup {
 
     function test_Upgrade2_49_pause_unpause() public {
         // only protocol pauser can pause or unpause
-        vm.expectRevert(RoleRegistry.OnlyOperatingMultisig.selector);
+        vm.expectRevert(RoleRegistry.OnlySuperGuardian.selector);
         liquidityPoolInstance.pause();
 
         vm.prank(admin);
@@ -777,7 +776,7 @@ contract LiquidityPoolTest is TestSetup {
 
         assertTrue(liquidityPoolInstance.paused());
 
-        vm.expectRevert(RoleRegistry.OnlyOperatingMultisig.selector);
+        vm.expectRevert(RoleRegistry.OnlySuperGuardian.selector);
         liquidityPoolInstance.unpause();
 
         vm.prank(admin);
@@ -810,25 +809,6 @@ contract LiquidityPoolTest is TestSetup {
         uint256 shares = liquidityPoolInstance.deposit{value: 5 ether}(bob);
         assertGt(shares, 0);
         assertEq(eETHInstance.balanceOf(alice), 5 ether);
-        vm.stopPrank();
-    }
-
-    function test_DepositFromMembershipManager() public {
-        vm.deal(address(membershipManagerInstance), 10 ether);
-        
-        vm.startPrank(address(membershipManagerInstance));
-        uint256 shares = liquidityPoolInstance.deposit{value: 5 ether}(alice, bob);
-        assertGt(shares, 0);
-        assertEq(eETHInstance.balanceOf(address(membershipManagerInstance)), 5 ether);
-        vm.stopPrank();
-    }
-
-    function test_DepositFromMembershipManagerFailsIfNotMembershipManager() public {
-        vm.deal(alice, 10 ether);
-
-        vm.startPrank(alice);
-        vm.expectRevert(LiquidityPool.IncorrectCaller.selector);
-        liquidityPoolInstance.deposit{value: 5 ether}(alice, bob);
         vm.stopPrank();
     }
 
@@ -875,7 +855,7 @@ contract LiquidityPoolTest is TestSetup {
         uint256 withdrawAmount = eethBalance >= 5 ether ? 5 ether : (eethBalance > 0 ? eethBalance / 2 : 0);
         if (withdrawAmount > 0 && eethBalance >= withdrawAmount) {
             eETHInstance.approve(address(liquidityPoolInstance), type(uint256).max);
-            uint256 reqId = liquidityPoolInstance.requestWithdraw(alice, withdrawAmount);
+            uint256 reqId = liquidityPoolInstance.requestWithdraw(alice, withdrawAmount)[0];
             vm.stopPrank();
 
             _finalizeWithdrawalRequest(reqId);
@@ -894,22 +874,6 @@ contract LiquidityPoolTest is TestSetup {
         } else {
             vm.stopPrank();
         }
-    }
-
-    function test_WithdrawByMembershipManager() public {
-        vm.deal(address(membershipManagerInstance), 10 ether);
-        vm.startPrank(address(membershipManagerInstance));
-        liquidityPoolInstance.deposit{value: 10 ether}(address(membershipManagerInstance), address(0));
-        vm.stopPrank();
-
-        // Need to ensure liquidity pool has ETH balance
-        vm.deal(address(liquidityPoolInstance), 10 ether);
-        uint256 aliceBalanceBefore = alice.balance;
-        vm.startPrank(address(membershipManagerInstance));
-        uint256 shares = liquidityPoolInstance.withdraw(alice, 5 ether);
-        assertGt(shares, 0);
-        assertEq(alice.balance, aliceBalanceBefore + 5 ether);
-        vm.stopPrank();
     }
 
     function test_WithdrawByEtherFiRedemptionManager() public {
@@ -932,12 +896,12 @@ contract LiquidityPoolTest is TestSetup {
     }
 
     function test_WithdrawFailsIfInsufficientLiquidity() public {
-        vm.deal(address(membershipManagerInstance), 10 ether);
-        vm.startPrank(address(membershipManagerInstance));
-        liquidityPoolInstance.deposit{value: 10 ether}(address(membershipManagerInstance), address(0));
+        vm.deal(address(etherFiRedemptionManagerInstance), 10 ether);
+        vm.startPrank(address(etherFiRedemptionManagerInstance));
+        liquidityPoolInstance.deposit{value: 10 ether}();
         vm.stopPrank();
 
-        vm.startPrank(address(membershipManagerInstance));
+        vm.startPrank(address(etherFiRedemptionManagerInstance));
         vm.expectRevert(LiquidityPool.InsufficientLiquidity.selector);
         liquidityPoolInstance.withdraw(alice, 20 ether);
         vm.stopPrank();
@@ -951,7 +915,7 @@ contract LiquidityPoolTest is TestSetup {
         uint256 withdrawAmount = eethBalance >= 5 ether ? 5 ether : (eethBalance > 0 ? eethBalance / 2 : 0);
         if (withdrawAmount > 0 && eethBalance >= withdrawAmount) {
             eETHInstance.approve(address(liquidityPoolInstance), type(uint256).max);
-            uint256 reqId = liquidityPoolInstance.requestWithdraw(alice, withdrawAmount);
+            uint256 reqId = liquidityPoolInstance.requestWithdraw(alice, withdrawAmount)[0];
             vm.stopPrank();
 
             _finalizeWithdrawalRequest(reqId);
@@ -982,14 +946,9 @@ contract LiquidityPoolTest is TestSetup {
 
     function test_WithdrawFailsWhenPaused() public {
         // Permissionless claim paths (withdrawRequestNFT, priorityWithdrawalQueue) bypass the LP pause.
-        // Only the gated callers (membershipManager, etherFiRedemptionManager) must still revert at the pause gate.
+        // Only the gated caller (etherFiRedemptionManager) must still revert at the pause gate.
         vm.prank(admin);
         liquidityPoolInstance.pause();
-
-        vm.startPrank(address(membershipManagerInstance));
-        vm.expectRevert(Pausable.ContractPaused.selector);
-        liquidityPoolInstance.withdraw(alice, 1 ether);
-        vm.stopPrank();
 
         vm.startPrank(address(etherFiRedemptionManagerInstance));
         vm.expectRevert(Pausable.ContractPaused.selector);
@@ -1003,7 +962,7 @@ contract LiquidityPoolTest is TestSetup {
         vm.startPrank(alice);
         liquidityPoolInstance.deposit{value: 10 ether}();
         eETHInstance.approve(address(liquidityPoolInstance), type(uint256).max);
-        uint256 reqId = liquidityPoolInstance.requestWithdraw(alice, 5 ether);
+        uint256 reqId = liquidityPoolInstance.requestWithdraw(alice, 5 ether)[0];
         vm.stopPrank();
 
         _finalizeWithdrawalRequest(reqId);
@@ -1018,37 +977,27 @@ contract LiquidityPoolTest is TestSetup {
         assertGe(alice.balance, aliceBalBefore + 5 ether - 1 wei);
     }
 
-    // ============ Request Membership NFT Withdraw Tests ============
+    // ============ Former MembershipManager paths ============
 
-    function test_RequestMembershipNFTWithdraw() public {
-        // First deposit ETH to membership manager via the deposit function
+    function test_membershipManagerEntryPointsRemoved() public {
         vm.deal(address(membershipManagerInstance), 10 ether);
         vm.startPrank(address(membershipManagerInstance));
-        liquidityPoolInstance.deposit{value: 10 ether}(address(membershipManagerInstance), address(0));
-        // Get actual eETH balance (should be 10 ether if pool was empty)
-        uint256 eethBalance = eETHInstance.balanceOf(address(membershipManagerInstance));
-        // Use a portion of the balance
-        uint256 withdrawAmount = eethBalance > 5 ether ? 5 ether : eethBalance / 2;
-        if (withdrawAmount > 0 && eethBalance >= withdrawAmount) {
-            eETHInstance.approve(address(liquidityPoolInstance), type(uint256).max);
-            uint256 reqId = liquidityPoolInstance.requestMembershipNFTWithdraw(alice, withdrawAmount, 0.1 ether);
-            assertGt(reqId, 0);
-        }
-        vm.stopPrank();
-    }
 
-    function test_RequestMembershipNFTWithdrawFailsIfNotMembershipManager() public {
-        vm.deal(alice, 10 ether);
-        vm.startPrank(alice);
+        (bool depositOk, ) = address(liquidityPoolInstance).call{value: 1 ether}(
+            abi.encodeWithSignature("deposit(address,address)", alice, bob)
+        );
+        assertFalse(depositOk, "deposit(address,address) must not exist");
+
+        (bool requestOk, ) = address(liquidityPoolInstance).call(
+            abi.encodeWithSignature("requestMembershipNFTWithdraw(address,uint256,uint256)", alice, 1 ether, 0)
+        );
+        assertFalse(requestOk, "requestMembershipNFTWithdraw must not exist");
+
+        (bool getterOk, ) = address(liquidityPoolInstance).staticcall(abi.encodeWithSignature("membershipManager()"));
+        assertFalse(getterOk, "membershipManager() must not exist");
+
         vm.expectRevert(LiquidityPool.IncorrectCaller.selector);
-        liquidityPoolInstance.requestMembershipNFTWithdraw(alice, 5 ether, 0.1 ether);
-        vm.stopPrank();
-    }
-
-    function test_RequestMembershipNFTWithdrawFailsWithZeroAmount() public {
-        vm.startPrank(address(membershipManagerInstance));
-        vm.expectRevert(LiquidityPool.InvalidAmount.selector);
-        liquidityPoolInstance.requestMembershipNFTWithdraw(alice, 0, 0.1 ether);
+        liquidityPoolInstance.withdraw(alice, 1 ether);
         vm.stopPrank();
     }
 
@@ -1508,21 +1457,9 @@ contract LiquidityPoolTest is TestSetup {
         uint256 withdrawAmount = eethBalance >= 50 ether ? 50 ether : (eethBalance > 0 ? eethBalance / 2 : 0);
         if (withdrawAmount > 0 && eethBalance >= withdrawAmount) {
             eETHInstance.approve(address(liquidityPoolInstance), type(uint256).max);
-            uint256 reqId = liquidityPoolInstance.requestWithdraw(alice, withdrawAmount);
+            uint256 reqId = liquidityPoolInstance.requestWithdraw(alice, withdrawAmount)[0];
             assertGt(reqId, 0);
         }
-        vm.stopPrank();
-    }
-
-    function test_RequestWithdrawFailsIfAmountExceedsUint96() public {
-        uint256 tooLargeAmount = uint256(type(uint96).max) + 1;
-        vm.deal(alice, tooLargeAmount);
-        
-        vm.startPrank(alice);
-        liquidityPoolInstance.deposit{value: tooLargeAmount}();
-        eETHInstance.approve(address(liquidityPoolInstance), tooLargeAmount);
-        vm.expectRevert(LiquidityPool.InvalidWithdrawalAmount.selector);
-        liquidityPoolInstance.requestWithdraw(alice, tooLargeAmount);
         vm.stopPrank();
     }
 
@@ -1584,9 +1521,9 @@ contract LiquidityPoolTest is TestSetup {
 
     function _grantLpPauseUntilRoles() internal {
         vm.startPrank(roleRegistryInstance.owner());
-        // pauseContractUntil → GUARDIAN_ROLE; unpause + setPauseUntilDuration → OPERATION_MULTISIG_ROLE
+        // pauseContractUntil → GUARDIAN_ROLE; unpause → SUPER_GUARDIAN_ROLE; setPauseUntilDuration → OPERATION_TIMELOCK_ROLE
         roleRegistryInstance.grantRole(roleRegistryInstance.GUARDIAN_ROLE(), lpPauseUntilPauser);
-        roleRegistryInstance.grantRole(roleRegistryInstance.OPERATION_MULTISIG_ROLE(), lpUnpauseUntilUnpauser);
+        roleRegistryInstance.grantRole(roleRegistryInstance.SUPER_GUARDIAN_ROLE(), lpUnpauseUntilUnpauser);
         roleRegistryInstance.grantRole(roleRegistryInstance.OPERATION_TIMELOCK_ROLE(), lpPauseUntilDurationSetter);
         vm.stopPrank();
         if (block.timestamp < 1_700_000_000) vm.warp(1_700_000_000);
@@ -1620,7 +1557,7 @@ contract LiquidityPoolTest is TestSetup {
         liquidityPoolInstance.pauseUntil();
 
         vm.prank(bob);
-        vm.expectRevert(RoleRegistry.OnlyOperatingMultisig.selector);
+        vm.expectRevert(RoleRegistry.OnlySuperGuardian.selector);
         liquidityPoolInstance.unpauseUntil();
     }
 
@@ -1725,7 +1662,7 @@ contract LiquidityPoolTest is TestSetup {
     }
 
     function test_withdraw_blockedByPauseContractUntil() public {
-        // Gated callers (membershipManager, etherFiRedemptionManager) must revert under pauseContractUntil.
+        // The gated caller (etherFiRedemptionManager) must revert under pauseContractUntil.
         // Permissionless claim paths (withdrawRequestNFT, priorityWithdrawalQueue) bypass this gate — see
         // test_withdraw_byWithdrawRequestNFT_succeedsUnderPauseContractUntil below.
         vm.deal(bob, 1 ether);
@@ -1741,12 +1678,6 @@ contract LiquidityPoolTest is TestSetup {
             abi.encodeWithSelector(PausableUntil.ContractPausedUntil.selector, _lpPausedUntil())
         );
         liquidityPoolInstance.withdraw(bob, 1 ether);
-
-        vm.prank(address(membershipManagerInstance));
-        vm.expectRevert(
-            abi.encodeWithSelector(PausableUntil.ContractPausedUntil.selector, _lpPausedUntil())
-        );
-        liquidityPoolInstance.withdraw(bob, 1 ether);
     }
 
     function test_withdraw_byWithdrawRequestNFT_succeedsUnderPauseContractUntil() public {
@@ -1756,7 +1687,7 @@ contract LiquidityPoolTest is TestSetup {
         vm.startPrank(alice);
         liquidityPoolInstance.deposit{value: 10 ether}();
         eETHInstance.approve(address(liquidityPoolInstance), type(uint256).max);
-        uint256 reqId = liquidityPoolInstance.requestWithdraw(alice, 5 ether);
+        uint256 reqId = liquidityPoolInstance.requestWithdraw(alice, 5 ether)[0];
         vm.stopPrank();
 
         _finalizeWithdrawalRequest(reqId);
@@ -1778,7 +1709,7 @@ contract LiquidityPoolTest is TestSetup {
         vm.startPrank(alice);
         liquidityPoolInstance.deposit{value: 10 ether}();
         eETHInstance.approve(address(liquidityPoolInstance), type(uint256).max);
-        uint256 reqId = liquidityPoolInstance.requestWithdraw(alice, 5 ether);
+        uint256 reqId = liquidityPoolInstance.requestWithdraw(alice, 5 ether)[0];
         vm.stopPrank();
 
         _finalizeWithdrawalRequest(reqId);
@@ -1822,18 +1753,6 @@ contract LiquidityPoolTest is TestSetup {
             abi.encodeWithSelector(PausableUntil.ContractPausedUntil.selector, _lpPausedUntil())
         );
         liquidityPoolInstance.requestWithdrawWithPermit(bob, 1 ether, emptyPermit);
-    }
-
-    function test_requestMembershipNFTWithdraw_blockedByPauseContractUntil() public {
-        _grantLpPauseUntilRoles();
-        vm.prank(lpPauseUntilPauser);
-        liquidityPoolInstance.pauseUntil();
-
-        vm.prank(address(membershipManagerInstance));
-        vm.expectRevert(
-            abi.encodeWithSelector(PausableUntil.ContractPausedUntil.selector, _lpPausedUntil())
-        );
-        liquidityPoolInstance.requestMembershipNFTWithdraw(bob, 1 ether, 0);
     }
 
     function test_batchRegister_blockedByPauseContractUntil() public {
@@ -2054,7 +1973,7 @@ contract LiquidityPoolTest is TestSetup {
         startHoax(bob);
         liquidityPoolInstance.deposit{value: 1 ether}();
         eETHInstance.approve(address(liquidityPoolInstance), amt);
-        uint256 requestId = liquidityPoolInstance.requestWithdraw(bob, amt);
+        uint256 requestId = liquidityPoolInstance.requestWithdraw(bob, amt)[0];
         vm.stopPrank();
 
         WithdrawRequestNFT.WithdrawRequest memory request = withdrawRequestNFTInstance.getRequest(requestId);
@@ -2078,69 +1997,16 @@ contract LiquidityPoolTest is TestSetup {
         vm.startPrank(bob);
         liquidityPoolInstance.deposit{value: uint256(amt) + 1 ether}();
         eETHInstance.approve(address(liquidityPoolInstance), amt);
-        uint256 requestId = liquidityPoolInstance.requestWithdraw(bob, amt);
+        uint256 requestId = liquidityPoolInstance.requestWithdraw(bob, amt)[0];
         vm.stopPrank();
 
         WithdrawRequestNFT.WithdrawRequest memory request = withdrawRequestNFTInstance.getRequest(requestId);
         assertEq(request.amountOfEEth, amt, "maxWithdrawAmount request should be created");
     }
 
-    function test_requestWithdraw_aboveMax_reverts() public {
-        uint96 amt = uint96(liquidityPoolInstance.maxWithdrawAmount()) + 1;
-
-        vm.deal(bob, uint256(amt) + 1 ether);
-        vm.startPrank(bob);
-        liquidityPoolInstance.deposit{value: uint256(amt) + 1 ether}();
-        eETHInstance.approve(address(liquidityPoolInstance), amt);
-        vm.expectRevert(LiquidityPool.InvalidWithdrawalAmount.selector);
-        liquidityPoolInstance.requestWithdraw(bob, amt);
-        vm.stopPrank();
-    }
-
-    /// @dev MembershipManager-originated withdrawals (`requestMembershipNFTWithdraw`)
-    ///      go through a dedicated LP entry point and must NOT be subject to the
-    ///      user-facing MIN/MAX cap — otherwise membership-burn flows break for
-    ///      tiny dust balances or whales above the cap. These tests pin the
-    ///      exemption: identical amounts that would revert via `requestWithdraw`
-    ///      must succeed via `requestMembershipNFTWithdraw`.
-    function test_requestMembershipNFTWithdraw_belowMin_succeeds() public {
-        // Seed the MembershipManager with eETH.
-        vm.deal(address(membershipManagerInstance), 1 ether);
-        vm.startPrank(address(membershipManagerInstance));
-        liquidityPoolInstance.deposit{value: 1 ether}(address(membershipManagerInstance), address(0));
-
-        uint256 dust = liquidityPoolInstance.minWithdrawAmount() - 1; // below user cap
-        eETHInstance.approve(address(liquidityPoolInstance), dust);
-        uint256 reqId = liquidityPoolInstance.requestMembershipNFTWithdraw(alice, dust, 0);
-        vm.stopPrank();
-
-        WithdrawRequestNFT.WithdrawRequest memory request = withdrawRequestNFTInstance.getRequest(reqId);
-        assertEq(request.amountOfEEth, dust, "membership-burn dust withdraw should bypass MIN cap");
-    }
-
-    function test_requestMembershipNFTWithdraw_aboveMax_succeeds() public {
-        uint256 large = liquidityPoolInstance.maxWithdrawAmount() + 1 ether; // above user cap
-
-        // Seed the MembershipManager with enough eETH to cover the large request.
-        vm.deal(address(membershipManagerInstance), large + 1 ether);
-        vm.startPrank(address(membershipManagerInstance));
-        liquidityPoolInstance.deposit{value: large + 1 ether}(address(membershipManagerInstance), address(0));
-
-        eETHInstance.approve(address(liquidityPoolInstance), large);
-        uint256 reqId = liquidityPoolInstance.requestMembershipNFTWithdraw(alice, large, 0);
-        vm.stopPrank();
-
-        WithdrawRequestNFT.WithdrawRequest memory request = withdrawRequestNFTInstance.getRequest(reqId);
-        assertEq(request.amountOfEEth, large, "membership-burn whale withdraw should bypass MAX cap");
-    }
-
-    /// @dev Contrast with `requestMembershipNFTWithdraw`, which accepts both dust
-    ///      and whale amounts unchanged. Via the user-facing `requestWithdraw`:
-    ///        - dust (< MIN) reverts with InvalidWithdrawalAmount
-    ///        - large (> MAX) still reverts with InvalidWithdrawalAmount
-    function test_requestWithdraw_userFlow_dustRevertsWithInvalidWithdrawalAmount_largeRevertsWithInvalidWithdrawalAmount() public {
+    /// @dev Via the user-facing `requestWithdraw`, dust (< MIN) reverts with InvalidWithdrawalAmount
+    function test_requestWithdraw_userFlow_dustRevertsWithInvalidWithdrawalAmount() public {
         uint256 dust = liquidityPoolInstance.minWithdrawAmount() - 1;
-        uint256 large = liquidityPoolInstance.maxWithdrawAmount() + 1 ether;
 
         vm.deal(bob, dust);
         vm.startPrank(bob);
@@ -2150,9 +2016,6 @@ contract LiquidityPoolTest is TestSetup {
 
         vm.expectRevert(LiquidityPool.InvalidWithdrawalAmount.selector);
         liquidityPoolInstance.requestWithdraw(bob, dust);
-
-        vm.expectRevert(LiquidityPool.InvalidWithdrawalAmount.selector);
-        liquidityPoolInstance.requestWithdraw(bob, large);
         vm.stopPrank();
     }
 
@@ -2247,5 +2110,131 @@ contract LiquidityPoolTest is TestSetup {
 
         uint256 debit = outLpBefore - liquidityPoolInstance.totalValueOutOfLp();
         assertEq(debit, uint256(amount), "withdraw must debit totalValueOutOfLp by _amount");
+    }
+
+    //--------------------------------------------------------------------------------------
+    //--------------------  REQUESTS ABOVE MAX ARE SPLIT INTO CHUNKS  ----------------------
+    //--------------------------------------------------------------------------------------
+
+    function _requestSplit(uint256 amount) internal returns (uint256[] memory requestIds) {
+        vm.deal(bob, amount + 1 ether);
+        vm.startPrank(bob);
+        liquidityPoolInstance.deposit{value: amount + 1 ether}();
+        eETHInstance.approve(address(liquidityPoolInstance), amount);
+        requestIds = liquidityPoolInstance.requestWithdraw(bob, amount);
+        vm.stopPrank();
+    }
+
+    function _assertChunks(uint256[] memory requestIds, uint256[] memory expected) internal view {
+        assertEq(requestIds.length, expected.length, "chunk count");
+        for (uint256 i = 0; i < expected.length; i++) {
+            WithdrawRequestNFT.WithdrawRequest memory request = withdrawRequestNFTInstance.getRequest(requestIds[i]);
+            assertEq(request.amountOfEEth, expected[i], "chunk amount");
+            assertEq(withdrawRequestNFTInstance.ownerOf(requestIds[i]), bob, "chunk recipient");
+        }
+    }
+
+    function test_requestWithdraw_belowMax_singleRequest() public {
+        uint256[] memory expected = new uint256[](1);
+        expected[0] = 500 ether;
+        _assertChunks(_requestSplit(500 ether), expected);
+    }
+
+    function test_requestWithdraw_exactMultipleOfMax_splits() public {
+        uint256 max = liquidityPoolInstance.maxWithdrawAmount();
+        uint256[] memory expected = new uint256[](3);
+        expected[0] = max;
+        expected[1] = max;
+        expected[2] = max;
+        _assertChunks(_requestSplit(3 * max), expected);
+    }
+
+    function test_requestWithdraw_aboveMaxWithRemainder_splits() public {
+        // 2,500 ETH with a 1,000 ETH max -> 1,000 + 1,000 + 500
+        assertEq(liquidityPoolInstance.maxWithdrawAmount(), 1000 ether);
+        uint256[] memory expected = new uint256[](3);
+        expected[0] = 1000 ether;
+        expected[1] = 1000 ether;
+        expected[2] = 500 ether;
+        _assertChunks(_requestSplit(2500 ether), expected);
+    }
+
+    function test_requestWithdraw_remainderAtMin_splits() public {
+        // 1,000.001 ETH -> 1,000 + 0.001
+        uint256 max = liquidityPoolInstance.maxWithdrawAmount();
+        uint256 min = liquidityPoolInstance.minWithdrawAmount();
+        uint256[] memory expected = new uint256[](2);
+        expected[0] = max;
+        expected[1] = min;
+        _assertChunks(_requestSplit(max + min), expected);
+    }
+
+    function test_requestWithdraw_remainderBelowMin_toppedUpFromPreviousChunk() public {
+        // 1,000.00001 ETH -> 999.99901 + 0.001
+        assertEq(liquidityPoolInstance.maxWithdrawAmount(), 1000 ether);
+        assertEq(liquidityPoolInstance.minWithdrawAmount(), 0.001 ether);
+        uint256[] memory expected = new uint256[](2);
+        expected[0] = 999.99901 ether;
+        expected[1] = 0.001 ether;
+        _assertChunks(_requestSplit(1000.00001 ether), expected);
+    }
+
+    function test_requestWithdraw_remainderBelowMin_afterSeveralChunks() public {
+        // 2,000.0000001 ETH -> 1,000 + 999.9990001 + 0.001
+        uint256[] memory expected = new uint256[](3);
+        expected[0] = 1000 ether;
+        expected[1] = 999.9990001 ether;
+        expected[2] = 0.001 ether;
+        _assertChunks(_requestSplit(2000.0000001 ether), expected);
+    }
+
+    function test_requestWithdraw_aboveBalance_revertsWithNoRequests() public {
+        // the first 1,000 ETH chunk fits the balance, the second does not; nothing is kept
+        vm.deal(bob, 1500 ether);
+        vm.startPrank(bob);
+        liquidityPoolInstance.deposit{value: 1500 ether}();
+        eETHInstance.approve(address(liquidityPoolInstance), 2500 ether);
+        uint256 nextIdBefore = withdrawRequestNFTInstance.nextRequestId();
+
+        vm.expectRevert();
+        liquidityPoolInstance.requestWithdraw(bob, 2500 ether);
+        vm.stopPrank();
+
+        assertEq(withdrawRequestNFTInstance.nextRequestId(), nextIdBefore, "no request created");
+    }
+
+    /// @dev For any amount and any max with max >= 2 * min: the chunk count is ceil(amount / max), every chunk
+    ///      is within [min, max], the chunks sum to the amount, and ids are consecutive and owned by the recipient.
+    function testFuzz_requestWithdraw_split(uint256 amount, uint256 max) public {
+        uint256 min = liquidityPoolInstance.minWithdrawAmount();
+        max = bound(max, 2 * min, 2000 ether);
+        amount = bound(amount, min, 30 * max);
+        vm.prank(alice);
+        liquidityPoolInstance.setMaxWithdrawAmount(max);
+
+        uint256[] memory ids = _requestSplit(amount);
+
+        assertEq(ids.length, (amount + max - 1) / max, "chunk count");
+        uint256 total;
+        for (uint256 i = 0; i < ids.length; i++) {
+            uint256 chunk = withdrawRequestNFTInstance.getRequest(ids[i]).amountOfEEth;
+            assertGe(chunk, min, "chunk >= min");
+            assertLe(chunk, max, "chunk <= max");
+            if (i > 0) assertEq(ids[i], ids[i - 1] + 1, "consecutive ids");
+            assertEq(withdrawRequestNFTInstance.ownerOf(ids[i]), bob, "recipient");
+            total += chunk;
+        }
+        assertEq(total, amount, "chunks sum to amount");
+    }
+
+    function testFuzz_requestWithdraw_belowMin_reverts(uint256 amount) public {
+        amount = bound(amount, 1, liquidityPoolInstance.minWithdrawAmount() - 1);
+        vm.deal(bob, 1 ether);
+        vm.startPrank(bob);
+        liquidityPoolInstance.deposit{value: 1 ether}();
+        eETHInstance.approve(address(liquidityPoolInstance), amount);
+        vm.expectRevert(LiquidityPool.InvalidWithdrawalAmount.selector);
+        liquidityPoolInstance.requestWithdraw(bob, amount);
+        vm.stopPrank();
     }
 }

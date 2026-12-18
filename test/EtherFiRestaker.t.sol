@@ -360,4 +360,65 @@ contract EtherFiRestakerTest is TestSetup {
         assertFalse(etherFiRestakerInstance.paused());
     }
 
+
+    // ---- delegateTo gating (audit 1.7) -------------------------------------------------
+    // Choosing the operator decides who can slash the restaked stETH, so delegateTo goes
+    // through the operating timelock and stops while paused. Single-role addresses below.
+
+    function _delegateSignature() internal pure returns (ISignatureUtilsMixinTypes.SignatureWithExpiry memory) {
+        return ISignatureUtilsMixinTypes.SignatureWithExpiry({signature: hex"", expiry: 0});
+    }
+
+    function _grant(bytes32 role, address who) internal {
+        address rrOwner = roleRegistryInstance.owner();
+        vm.prank(rrOwner);
+        roleRegistryInstance.grantRole(role, who);
+    }
+
+    function _undelegateIfDelegated() internal {
+        if (etherFiRestakerInstance.isDelegated()) {
+            vm.prank(owner);
+            etherFiRestakerInstance.undelegate();
+        }
+    }
+
+    function test_delegateTo_revertsForOperatingMultisig() public {
+        address multisig = makeAddr("multisigOnly");
+        _grant(roleRegistryInstance.OPERATION_MULTISIG_ROLE(), multisig);
+        _undelegateIfDelegated();
+        ISignatureUtilsMixinTypes.SignatureWithExpiry memory signature = _delegateSignature();
+
+        vm.prank(multisig);
+        vm.expectRevert(RoleRegistry.OnlyOperatingTimelock.selector);
+        etherFiRestakerInstance.delegateTo(avsOperator, signature, 0x0);
+    }
+
+    function test_delegateTo_succeedsForOperatingTimelock() public {
+        address timelock = makeAddr("timelockOnly");
+        _grant(roleRegistryInstance.OPERATION_TIMELOCK_ROLE(), timelock);
+        _undelegateIfDelegated();
+        ISignatureUtilsMixinTypes.SignatureWithExpiry memory signature = _delegateSignature();
+
+        vm.prank(timelock);
+        etherFiRestakerInstance.delegateTo(avsOperator, signature, 0x0);
+        assertTrue(etherFiRestakerInstance.isDelegated());
+    }
+
+    function test_delegateTo_blockedWhilePaused() public {
+        address timelock = makeAddr("timelockOnly");
+        _grant(roleRegistryInstance.OPERATION_TIMELOCK_ROLE(), timelock);
+        _grant(roleRegistryInstance.GUARDIAN_ROLE(), bob);
+        _undelegateIfDelegated();
+
+        vm.prank(owner);
+        etherFiRestakerInstance.setPauseUntilDuration(8 hours);
+        vm.prank(bob);
+        etherFiRestakerInstance.pauseUntil();
+        uint256 until = etherFiRestakerInstance.pausedUntil();
+        ISignatureUtilsMixinTypes.SignatureWithExpiry memory signature = _delegateSignature();
+
+        vm.prank(timelock);
+        vm.expectRevert(abi.encodeWithSelector(PausableUntil.ContractPausedUntil.selector, until));
+        etherFiRestakerInstance.delegateTo(avsOperator, signature, 0x0);
+    }
 }

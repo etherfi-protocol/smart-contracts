@@ -24,6 +24,8 @@ contract EtherFiRedemptionManagerTest is TestSetup {
         vm.startPrank(roleRegistryInstance.owner());
         // ETHERFI_REDEMPTION_MANAGER_ADMIN_ROLE consolidated into OPERATION_TIMELOCK_ROLE
         roleRegistryInstance.grantRole(roleRegistryInstance.OPERATION_TIMELOCK_ROLE(), op_admin);
+        // Limit setters are direction-gated: lowering needs the operating multisig (#507).
+        roleRegistryInstance.grantRole(roleRegistryInstance.OPERATION_MULTISIG_ROLE(), op_admin);
         vm.stopPrank();
         uint32 timeBoundCapRefreshInterval = liquifierInstance.timeBoundCapRefreshInterval();
         vm.warp(block.timestamp + timeBoundCapRefreshInterval + 1);
@@ -389,9 +391,11 @@ contract EtherFiRedemptionManagerTest is TestSetup {
     function testFuzz_role_management(address admin, address pauser, address unpauser, address user) public {
         address owner = roleRegistryInstance.owner();
         // ETHERFI_REDEMPTION_MANAGER_ADMIN_ROLE → OPERATION_TIMELOCK_ROLE.
-        // PROTOCOL_PAUSER / PROTOCOL_UNPAUSER → OPERATION_MULTISIG_ROLE.
+        // PROTOCOL_PAUSER and PROTOCOL_UNPAUSER → SUPER_GUARDIAN_ROLE.
         bytes32 ADMIN_ROLE = roleRegistryInstance.OPERATION_TIMELOCK_ROLE();
-        bytes32 PAUSER_ROLE = roleRegistryInstance.OPERATION_MULTISIG_ROLE();
+        bytes32 PAUSER_ROLE = roleRegistryInstance.SUPER_GUARDIAN_ROLE();
+        bytes32 UNPAUSER_ROLE = roleRegistryInstance.SUPER_GUARDIAN_ROLE();
+        bytes32 MULTISIG_ROLE = roleRegistryInstance.OPERATION_MULTISIG_ROLE();
 
         vm.assume(admin != address(0) && admin != owner);
         vm.assume(pauser != address(0) && pauser != owner && pauser != admin);
@@ -404,15 +408,23 @@ contract EtherFiRedemptionManagerTest is TestSetup {
         vm.prank(owner);
         roleRegistryInstance.grantRole(PAUSER_ROLE, pauser);
         vm.prank(owner);
-        roleRegistryInstance.grantRole(PAUSER_ROLE, unpauser);
+        roleRegistryInstance.grantRole(MULTISIG_ROLE, pauser);
+        vm.prank(owner);
+        roleRegistryInstance.grantRole(UNPAUSER_ROLE, unpauser);
 
-        // Admin performs admin-only actions
+        // Admin (operating timelock) loosens limits and sets fees
         vm.startPrank(admin);
+        etherFiRedemptionManagerInstance.setCapacity(1_000_000 ether, ETH_ADDRESS);
+        etherFiRedemptionManagerInstance.setRefillRatePerSecond(1_000 ether, ETH_ADDRESS);
+        etherFiRedemptionManagerInstance.setExitFeeSplitToTreasuryInBps(1e4, ETH_ADDRESS);
+        etherFiRedemptionManagerInstance.setExitFeeBasisPoints(1e2, ETH_ADDRESS);
+        vm.stopPrank();
+
+        // Pauser (operating multisig + super guardian) tightens limits instantly
+        vm.startPrank(pauser);
         etherFiRedemptionManagerInstance.setCapacity(10 ether, ETH_ADDRESS);
         etherFiRedemptionManagerInstance.setRefillRatePerSecond(0.001 ether, ETH_ADDRESS);
-        etherFiRedemptionManagerInstance.setExitFeeSplitToTreasuryInBps(1e4, ETH_ADDRESS);
         etherFiRedemptionManagerInstance.setLowWatermarkInBpsOfTvl(1e2, ETH_ADDRESS);
-        etherFiRedemptionManagerInstance.setExitFeeBasisPoints(1e2, ETH_ADDRESS);
         vm.stopPrank();
 
         // Pauser pauses the contract
@@ -431,11 +443,83 @@ contract EtherFiRedemptionManagerTest is TestSetup {
         vm.prank(owner);
         roleRegistryInstance.revokeRole(ADMIN_ROLE, admin);
 
-        // Admin attempts admin-only actions after role revocation
+        // Admin can no longer loosen a limit after role revocation
         vm.startPrank(admin);
         vm.expectRevert(RoleRegistry.OnlyOperatingTimelock.selector);
-        etherFiRedemptionManagerInstance.setCapacity(10 ether, ETH_ADDRESS);
+        etherFiRedemptionManagerInstance.setCapacity(20 ether, ETH_ADDRESS);
         vm.stopPrank();
+    }
+
+    // ---- asymmetric limit changes ------------------------------------------------------
+    // Raising capacity or refill, or lowering the low watermark, loosens the limit and needs the
+    // operating timelock. The opposite direction is instant for the operating multisig.
+
+    address limitLoosener = makeAddr("limitLoosener");
+    address limitTightener = makeAddr("limitTightener");
+
+    function _grantLimitRoles() internal {
+        vm.startPrank(roleRegistryInstance.owner());
+        roleRegistryInstance.grantRole(roleRegistryInstance.OPERATION_TIMELOCK_ROLE(), limitLoosener);
+        roleRegistryInstance.grantRole(roleRegistryInstance.OPERATION_MULTISIG_ROLE(), limitTightener);
+        vm.stopPrank();
+    }
+
+    function test_setCapacity_isDirectionGated() public {
+        _grantLimitRoles();
+        vm.prank(limitLoosener);
+        etherFiRedemptionManagerInstance.setCapacity(100 ether, ETH_ADDRESS);
+
+        vm.prank(limitTightener);
+        etherFiRedemptionManagerInstance.setCapacity(50 ether, ETH_ADDRESS);
+
+        vm.prank(limitTightener);
+        vm.expectRevert(RoleRegistry.OnlyOperatingTimelock.selector);
+        etherFiRedemptionManagerInstance.setCapacity(60 ether, ETH_ADDRESS);
+
+        vm.prank(limitLoosener);
+        vm.expectRevert(RoleRegistry.OnlyOperatingMultisig.selector);
+        etherFiRedemptionManagerInstance.setCapacity(40 ether, ETH_ADDRESS);
+
+        // same value is not a loosening
+        vm.prank(limitLoosener);
+        vm.expectRevert(RoleRegistry.OnlyOperatingMultisig.selector);
+        etherFiRedemptionManagerInstance.setCapacity(50 ether, ETH_ADDRESS);
+    }
+
+    function test_setRefillRatePerSecond_isDirectionGated() public {
+        _grantLimitRoles();
+        vm.prank(limitLoosener);
+        etherFiRedemptionManagerInstance.setRefillRatePerSecond(1 ether, ETH_ADDRESS);
+
+        vm.prank(limitTightener);
+        etherFiRedemptionManagerInstance.setRefillRatePerSecond(0.5 ether, ETH_ADDRESS);
+
+        vm.prank(limitTightener);
+        vm.expectRevert(RoleRegistry.OnlyOperatingTimelock.selector);
+        etherFiRedemptionManagerInstance.setRefillRatePerSecond(0.6 ether, ETH_ADDRESS);
+
+        vm.prank(limitLoosener);
+        vm.expectRevert(RoleRegistry.OnlyOperatingMultisig.selector);
+        etherFiRedemptionManagerInstance.setRefillRatePerSecond(0.4 ether, ETH_ADDRESS);
+    }
+
+    function test_setLowWatermarkInBpsOfTvl_isDirectionGated() public {
+        _grantLimitRoles();
+
+        // raising the watermark keeps more ETH in reserve: a tightening
+        vm.prank(limitTightener);
+        etherFiRedemptionManagerInstance.setLowWatermarkInBpsOfTvl(200, ETH_ADDRESS);
+
+        vm.prank(limitTightener);
+        vm.expectRevert(RoleRegistry.OnlyOperatingTimelock.selector);
+        etherFiRedemptionManagerInstance.setLowWatermarkInBpsOfTvl(100, ETH_ADDRESS);
+
+        vm.prank(limitLoosener);
+        vm.expectRevert(RoleRegistry.OnlyOperatingMultisig.selector);
+        etherFiRedemptionManagerInstance.setLowWatermarkInBpsOfTvl(300, ETH_ADDRESS);
+
+        vm.prank(limitLoosener);
+        etherFiRedemptionManagerInstance.setLowWatermarkInBpsOfTvl(100, ETH_ADDRESS);
     }
 
     function test_mainnet_redeem_eEth() public {
@@ -1318,7 +1402,7 @@ contract EtherFiRedemptionManagerTest is TestSetup {
         vm.stopPrank();
 
         // Pause the contract — PROTOCOL_PAUSER consolidated into OPERATION_MULTISIG_ROLE.
-        bytes32 PAUSER_ROLE = roleRegistryInstance.OPERATION_MULTISIG_ROLE();
+        bytes32 PAUSER_ROLE = roleRegistryInstance.SUPER_GUARDIAN_ROLE();
         address pauser = vm.addr(2000);
         vm.prank(roleRegistryInstance.owner());
         roleRegistryInstance.grantRole(PAUSER_ROLE, pauser);
@@ -1849,9 +1933,9 @@ contract EtherFiRedemptionManagerTest is TestSetup {
 
     function _grantRmPauseUntilRoles() internal {
         vm.startPrank(roleRegistryInstance.owner());
-        // pauseContractUntil → GUARDIAN_ROLE; unpause + setPauseUntilDuration → OPERATION_MULTISIG_ROLE
+        // pauseContractUntil → GUARDIAN_ROLE; unpause → SUPER_GUARDIAN_ROLE; setPauseUntilDuration → OPERATION_TIMELOCK_ROLE
         roleRegistryInstance.grantRole(roleRegistryInstance.GUARDIAN_ROLE(), rmPauseUntilPauser);
-        roleRegistryInstance.grantRole(roleRegistryInstance.OPERATION_MULTISIG_ROLE(), rmUnpauseUntilUnpauser);
+        roleRegistryInstance.grantRole(roleRegistryInstance.SUPER_GUARDIAN_ROLE(), rmUnpauseUntilUnpauser);
         roleRegistryInstance.grantRole(roleRegistryInstance.OPERATION_TIMELOCK_ROLE(), rmPauseUntilDurationSetter);
         vm.stopPrank();
         if (block.timestamp < 1_700_000_000) vm.warp(1_700_000_000);
@@ -1905,7 +1989,7 @@ contract EtherFiRedemptionManagerTest is TestSetup {
         etherFiRedemptionManagerInstance.pauseUntil();
 
         vm.prank(bob);
-        vm.expectRevert(RoleRegistry.OnlyOperatingMultisig.selector);
+        vm.expectRevert(RoleRegistry.OnlySuperGuardian.selector);
         etherFiRedemptionManagerInstance.unpauseUntil();
     }
 
@@ -2125,5 +2209,155 @@ contract EtherFiRedemptionManagerTest is TestSetup {
         vm.prank(sweeper);
         vm.expectRevert(EtherFiRedemptionManager.InsufficientBalance.selector);
         etherFiRedemptionManagerInstance.sweepDust(address(dust), recipient);
+    }
+
+    // ---------------------------------------------------------------------
+    // SEC-1441: stETH exit-fee exemption
+    // ---------------------------------------------------------------------
+
+    event StEthFeeExemptionUpdated(address indexed account, bool exempt);
+
+    function _grantOperatingTimelock(address who) internal {
+        address rrOwner = roleRegistryInstance.owner();
+        bytes32 role = roleRegistryInstance.OPERATION_TIMELOCK_ROLE();
+        vm.prank(rrOwner);
+        roleRegistryInstance.grantRole(role, who);
+    }
+
+    function _exemptForStEth(address account) internal {
+        address timelock = makeAddr("feeExemptTimelock");
+        _grantOperatingTimelock(timelock);
+        vm.prank(timelock);
+        etherFiRedemptionManagerInstance.setStEthFeeExempt(account, true);
+    }
+
+    function test_setStEthFeeExempt_addRequiresOperatingTimelock() public {
+        address timelock = makeAddr("feeExemptTimelock");
+        address multisig = makeAddr("feeExemptMultisig");
+        _grantOperatingTimelock(timelock);
+        _grantOperatingMultisig(multisig);
+
+        vm.prank(multisig);
+        vm.expectRevert(RoleRegistry.OnlyOperatingTimelock.selector);
+        etherFiRedemptionManagerInstance.setStEthFeeExempt(user, true);
+
+        vm.expectEmit(true, false, false, true);
+        emit StEthFeeExemptionUpdated(user, true);
+        vm.prank(timelock);
+        etherFiRedemptionManagerInstance.setStEthFeeExempt(user, true);
+        assertTrue(etherFiRedemptionManagerInstance.stEthFeeExempt(user));
+    }
+
+    function test_setStEthFeeExempt_removeRequiresOperatingMultisig() public {
+        address timelock = makeAddr("feeExemptTimelock");
+        address multisig = makeAddr("feeExemptMultisig");
+        _grantOperatingTimelock(timelock);
+        _grantOperatingMultisig(multisig);
+
+        vm.prank(timelock);
+        etherFiRedemptionManagerInstance.setStEthFeeExempt(user, true);
+
+        vm.prank(timelock);
+        vm.expectRevert(RoleRegistry.OnlyOperatingMultisig.selector);
+        etherFiRedemptionManagerInstance.setStEthFeeExempt(user, false);
+
+        vm.expectEmit(true, false, false, true);
+        emit StEthFeeExemptionUpdated(user, false);
+        vm.prank(multisig);
+        etherFiRedemptionManagerInstance.setStEthFeeExempt(user, false);
+        assertFalse(etherFiRedemptionManagerInstance.stEthFeeExempt(user));
+    }
+
+    function test_setStEthFeeExempt_revertsOnZeroAddress() public {
+        address timelock = makeAddr("feeExemptTimelock");
+        _grantOperatingTimelock(timelock);
+
+        vm.prank(timelock);
+        vm.expectRevert(EtherFiRedemptionManager.InvalidRecipient.selector);
+        etherFiRedemptionManagerInstance.setStEthFeeExempt(address(0), true);
+    }
+
+    function test_previewRedeemFor_exemptOnlyForStEth() public {
+        address lidoToken = address(etherFiRestakerInstance.lido());
+        vm.startPrank(owner);
+        etherFiRedemptionManagerInstance.setExitFeeBasisPoints(30, lidoToken);
+        etherFiRedemptionManagerInstance.setExitFeeBasisPoints(30, ETH_ADDRESS);
+        vm.stopPrank();
+        _exemptForStEth(user);
+
+        uint256 shares = 1 ether;
+        uint256 full = liquidityPoolInstance.amountForShare(shares);
+        assertEq(etherFiRedemptionManagerInstance.previewRedeemFor(user, shares, lidoToken), full);
+        assertEq(
+            etherFiRedemptionManagerInstance.previewRedeemFor(user, shares, ETH_ADDRESS),
+            etherFiRedemptionManagerInstance.previewRedeem(shares, ETH_ADDRESS)
+        );
+        assertEq(
+            etherFiRedemptionManagerInstance.previewRedeemFor(chad, shares, lidoToken),
+            etherFiRedemptionManagerInstance.previewRedeem(shares, lidoToken)
+        );
+    }
+
+    function test_redeemEEth_exemptCallerStillPaysFeeForEth() public {
+        vm.startPrank(owner);
+        etherFiRedemptionManagerInstance.setExitFeeBasisPoints(30, ETH_ADDRESS);
+        etherFiRedemptionManagerInstance.setExitFeeSplitToTreasuryInBps(5_000, ETH_ADDRESS);
+        etherFiRedemptionManagerInstance.setLowWatermarkInBpsOfTvl(0, ETH_ADDRESS);
+        etherFiRedemptionManagerInstance.setCapacity(5 ether, ETH_ADDRESS);
+        etherFiRedemptionManagerInstance.setRefillRatePerSecond(5 ether, ETH_ADDRESS);
+        vm.stopPrank();
+        _exemptForStEth(user);
+        vm.warp(block.timestamp + 1);
+
+        vm.deal(user, 10 ether);
+        vm.startPrank(user);
+        liquidityPoolInstance.deposit{value: 10 ether}();
+        eETHInstance.approve(address(etherFiRedemptionManagerInstance), 1 ether);
+        uint256 ethBefore = user.balance;
+        uint256 treasuryBefore = eETHInstance.balanceOf(address(treasuryInstance));
+        etherFiRedemptionManagerInstance.redeemEEth(1 ether, user, ETH_ADDRESS);
+        vm.stopPrank();
+
+        uint256 totalFee = (1 ether * 30) / 10000;
+        assertApproxEqAbs(user.balance - ethBefore, 1 ether - totalFee, 1e2);
+        // treasury fee is minted in eETH shares, so allow share-rounding drift
+        assertApproxEqRel(eETHInstance.balanceOf(address(treasuryInstance)) - treasuryBefore, totalFee / 2, 0.001e18);
+    }
+
+    function test_redeemEEth_exemptCallerPaysNoFeeForStEth() public {
+        address lidoToken = _setupStEthRedemption();
+        vm.prank(op_admin);
+        etherFiRedemptionManagerInstance.setExitFeeBasisPoints(30, lidoToken);
+        _exemptForStEth(user);
+
+        uint256 shares = liquidityPoolInstance.sharesForAmount(1 ether);
+        uint256 stEthBefore = stEth.balanceOf(user);
+        uint256 treasuryBefore = eETHInstance.balanceOf(address(etherFiRedemptionManagerInstance.treasury()));
+        uint256 totalSharesBefore = eETHInstance.totalShares();
+
+        vm.prank(user);
+        etherFiRedemptionManagerInstance.redeemEEth(1 ether, user, lidoToken);
+
+        assertApproxEqAbs(stEth.balanceOf(user) - stEthBefore, 1 ether, 5);
+        assertEq(eETHInstance.balanceOf(address(etherFiRedemptionManagerInstance.treasury())), treasuryBefore);
+        assertApproxEqAbs(totalSharesBefore - eETHInstance.totalShares(), shares, 1);
+    }
+
+    function test_redeemEEth_exemptReceiverDoesNotWaiveCallerFee() public {
+        address lidoToken = _setupStEthRedemption();
+        vm.prank(op_admin);
+        etherFiRedemptionManagerInstance.setExitFeeBasisPoints(30, lidoToken);
+        address exemptReceiver = makeAddr("exemptReceiver");
+        _exemptForStEth(exemptReceiver);
+
+        uint256 expected = etherFiRedemptionManagerInstance.previewRedeem(liquidityPoolInstance.sharesForAmount(1 ether), lidoToken);
+        uint256 stEthBefore = stEth.balanceOf(exemptReceiver);
+
+        vm.prank(user);
+        etherFiRedemptionManagerInstance.redeemEEth(1 ether, exemptReceiver, lidoToken);
+
+        uint256 received = stEth.balanceOf(exemptReceiver) - stEthBefore;
+        assertApproxEqAbs(received, expected, 1e3);
+        assertLt(received, 1 ether - 1e14);
     }
 }

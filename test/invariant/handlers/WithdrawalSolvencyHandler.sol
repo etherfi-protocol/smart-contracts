@@ -198,7 +198,8 @@ contract WithdrawalSolvencyHandler is StdUtils {
         uint256 amt = bound(uint256(amountSeed), lo, hi);
 
         vm.prank(actor);
-        try lp.requestWithdraw(actor, amt) returns (uint256 tokenId) {
+        try lp.requestWithdraw(actor, amt) returns (uint256[] memory tokenIds) {
+            uint256 tokenId = tokenIds[0];
             ourTokenIds.push(tokenId);
             tokenAmount[tokenId] = uint96(amt);
             ghost_requestsCreated++;
@@ -525,7 +526,8 @@ contract WithdrawalSolvencyHandler is StdUtils {
             if (hi >= lo) {
                 uint256 amt = bound(uint256(amountSeed), lo, hi);
                 vm.prank(actor);
-                try lp.requestWithdraw(actor, amt) returns (uint256 tokenId) {
+                try lp.requestWithdraw(actor, amt) returns (uint256[] memory tokenIds) {
+                    uint256 tokenId = tokenIds[0];
                     ourTokenIds.push(tokenId);
                     tokenAmount[tokenId] = uint96(amt);
                     ghost_requestsCreated++;

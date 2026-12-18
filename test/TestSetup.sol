@@ -64,6 +64,7 @@ import "@scripts/deploys/Deployed.s.sol";
 
 import "@etherfi/deposits/DepositAdapter.sol";
 import "@etherfi/withdrawals/interfaces/IWeETHWithdrawAdapter.sol";
+import "@etherfi/withdrawals/WeETHWithdrawAdapter.sol";
 import "@etherfi/withdrawals/PriorityWithdrawalQueue.sol";
 import "@etherfi/governance/Blacklister.sol";
 import "@tests/common/PlaceholderImpl.sol";
@@ -609,8 +610,7 @@ contract TestSetup is Test, ContractCodeChecker, DepositDataGeneration {
                 roleRegistry: address(roleRegistryInstance),
                 priorityWithdrawalQueue: address(priorityQueueInstance),
                 blacklister: address(blacklisterInstance),
-                etherFiAdminContract: address(etherFiAdminInstance),
-                membershipManager: address(membershipManagerV1Instance)
+                etherFiAdminContract: address(etherFiAdminInstance)
             })
         ));
         vm.prank(roleRegistryInstance.owner());
@@ -717,6 +717,7 @@ contract TestSetup is Test, ContractCodeChecker, DepositDataGeneration {
         bytes32 _upgradeTimelockRole = roleRegistryInstance.UPGRADE_TIMELOCK_ROLE();
         bytes32 _housekeepingRole = roleRegistryInstance.HOUSEKEEPING_OPERATIONS_ROLE();
         bytes32 _guardianRole = roleRegistryInstance.GUARDIAN_ROLE();
+        bytes32 _superGuardianRole = roleRegistryInstance.SUPER_GUARDIAN_ROLE();
         address _roleRegOwner = roleRegistryInstance.owner();
         address _operatingTimelockAddr = deployed.OPERATING_TIMELOCK();
         vm.startPrank(_roleRegOwner);
@@ -756,6 +757,10 @@ contract TestSetup is Test, ContractCodeChecker, DepositDataGeneration {
         roleRegistryInstance.grantRole(_operatingMultisigRole, alice);
         roleRegistryInstance.grantRole(_operatingMultisigRole, admin);
         roleRegistryInstance.grantRole(_operatingMultisigRole, _operatingTimelockAddr);
+        // unpause()/unpauseUntil() are gated by SUPER_GUARDIAN; mirror the addresses tests unpause as.
+        roleRegistryInstance.grantRole(_superGuardianRole, owner);
+        roleRegistryInstance.grantRole(_superGuardianRole, alice);
+        roleRegistryInstance.grantRole(_superGuardianRole, admin);
         vm.stopPrank();
 
         // The freshly-upgraded LP introduces `minWithdrawAmount`/`maxWithdrawAmount`
@@ -767,6 +772,18 @@ contract TestSetup is Test, ContractCodeChecker, DepositDataGeneration {
         liquidityPoolInstance.setMaxWithdrawAmount(1000 ether);
         liquidityPoolInstance.setMinWithdrawAmount(0.001 ether);
         vm.stopPrank();
+
+        // The upgraded LP's requestWithdraw returns uint256[]; the live WeETHWithdrawAdapter still decodes a
+        // single uint256, so it is upgraded alongside the pool, as in the real batch.
+        address newWeEthWithdrawAdapterImpl = address(new WeETHWithdrawAdapter(
+            address(weEthInstance),
+            address(eETHInstance),
+            address(liquidityPoolInstance),
+            address(roleRegistryInstance),
+            address(blacklisterInstance)
+        ));
+        vm.prank(_roleRegOwner);
+        WeETHWithdrawAdapter(address(weEthWithdrawAdapterInstance)).upgradeTo(newWeEthWithdrawAdapterImpl);
 
         // PR #385: disable the new per-rebase caps for generic fork tests (some rebase a
         // few % of TVL, above the 25bps default). Dedicated tests set explicit values.
@@ -844,6 +861,8 @@ contract TestSetup is Test, ContractCodeChecker, DepositDataGeneration {
         roleRegistryInstance.grantRole(roleRegistryInstance.HOUSEKEEPING_OPERATIONS_ROLE(), owner);
         roleRegistryInstance.grantRole(roleRegistryInstance.HOUSEKEEPING_OPERATIONS_ROLE(), alice);
         roleRegistryInstance.grantRole(roleRegistryInstance.GUARDIAN_ROLE(), owner);
+        roleRegistryInstance.grantRole(roleRegistryInstance.SUPER_GUARDIAN_ROLE(), owner);
+        roleRegistryInstance.grantRole(roleRegistryInstance.SUPER_GUARDIAN_ROLE(), alice);
         vm.stopPrank();
 
         vm.startPrank(owner);
@@ -1128,8 +1147,7 @@ contract TestSetup is Test, ContractCodeChecker, DepositDataGeneration {
                 roleRegistry: address(0x0),
                 priorityWithdrawalQueue: address(0x0),
                 blacklister: address(0x0),
-                etherFiAdminContract: address(0x0),
-                membershipManager: address(0x0)
+                etherFiAdminContract: address(0x0)
             })
         );
 
@@ -1305,8 +1323,7 @@ contract TestSetup is Test, ContractCodeChecker, DepositDataGeneration {
                 roleRegistry: address(roleRegistryInstance),
                 priorityWithdrawalQueue: address(priorityQueueProxy),
                 blacklister: address(blacklisterInstance),
-                etherFiAdminContract: address(etherFiAdminProxy),
-                membershipManager: address(membershipManagerProxy)
+                etherFiAdminContract: address(etherFiAdminProxy)
             })
         );
         liquidityPoolInstance.upgradeTo(address(liquidityPoolImplementation));
@@ -1407,6 +1424,8 @@ contract TestSetup is Test, ContractCodeChecker, DepositDataGeneration {
         roleRegistryInstance.grantRole(roleRegistryInstance.GUARDIAN_ROLE(), address(alice));
         roleRegistryInstance.grantRole(roleRegistryInstance.GUARDIAN_ROLE(), address(etherFiAdminInstance));
         roleRegistryInstance.grantRole(roleRegistryInstance.GUARDIAN_ROLE(), address(admin));
+        // pause() is gated by SUPER_GUARDIAN; alice pauses WithdrawRequestNFT just below.
+        roleRegistryInstance.grantRole(roleRegistryInstance.SUPER_GUARDIAN_ROLE(), address(alice));
 
         vm.stopPrank();
         vm.startPrank(alice);
@@ -1445,6 +1464,9 @@ contract TestSetup is Test, ContractCodeChecker, DepositDataGeneration {
         // NODE_OPERATOR_MANAGER_ADMIN_ROLE consolidated into OPERATION_MULTISIG_ROLE
         roleRegistryInstance.grantRole(roleRegistryInstance.OPERATION_MULTISIG_ROLE(), owner);
         roleRegistryInstance.grantRole(roleRegistryInstance.OPERATION_MULTISIG_ROLE(), alice);
+        // unpause()/unpauseUntil() are gated by SUPER_GUARDIAN; mirror the addresses tests unpause as.
+        roleRegistryInstance.grantRole(roleRegistryInstance.SUPER_GUARDIAN_ROLE(), owner);
+        roleRegistryInstance.grantRole(roleRegistryInstance.SUPER_GUARDIAN_ROLE(), alice);
         vm.stopPrank();
 
         // LiquidityPool no longer starts paused at deploy (pause state moved to the namespaced
@@ -1603,6 +1625,7 @@ contract TestSetup is Test, ContractCodeChecker, DepositDataGeneration {
         roleRegistryInstance.grantRole(roleRegistryInstance.OPERATION_MULTISIG_ROLE(), address(etherFiAdminInstance));
         roleRegistryInstance.grantRole(roleRegistryInstance.GUARDIAN_ROLE(), admin);
         roleRegistryInstance.grantRole(roleRegistryInstance.GUARDIAN_ROLE(), address(etherFiAdminInstance));
+        roleRegistryInstance.grantRole(roleRegistryInstance.SUPER_GUARDIAN_ROLE(), admin);
 
         roleRegistryInstance.grantRole(roleRegistryInstance.OPERATION_TIMELOCK_ROLE(), alice);
         roleRegistryInstance.grantRole(roleRegistryInstance.OPERATION_TIMELOCK_ROLE(), owner);
@@ -2283,8 +2306,7 @@ contract TestSetup is Test, ContractCodeChecker, DepositDataGeneration {
                 roleRegistry: address(roleRegistryInstance),
                 priorityWithdrawalQueue: address(priorityQueueInstance),
                 blacklister: address(blacklisterInstance),
-                etherFiAdminContract: address(etherFiAdminInstance),
-                membershipManager: address(membershipManagerInstance)
+                etherFiAdminContract: address(etherFiAdminInstance)
             })
         ));
         vm.startPrank(roleRegistryInstance.owner());

@@ -60,7 +60,6 @@ contract LiquidityPool is Initializable, DeprecatedOZOwnable, UUPSUpgradeable, R
     IPriorityWithdrawalQueue public immutable priorityWithdrawalQueue;
     IBlacklister public immutable blacklister;
     address public immutable etherFiAdminContract;
-    address public immutable membershipManager;
 
     //--------------------------------------------------------------------------------------
     //---------------------------------  CONSTANTS  ---------------------------------------
@@ -124,7 +123,6 @@ contract LiquidityPool is Initializable, DeprecatedOZOwnable, UUPSUpgradeable, R
         priorityWithdrawalQueue = IPriorityWithdrawalQueue(_constructorAddresses.priorityWithdrawalQueue);
         blacklister = IBlacklister(_constructorAddresses.blacklister);
         etherFiAdminContract = _constructorAddresses.etherFiAdminContract;
-        membershipManager = _constructorAddresses.membershipManager;
         _disableInitializers();
     }
 
@@ -230,22 +228,6 @@ contract LiquidityPool is Initializable, DeprecatedOZOwnable, UUPSUpgradeable, R
         return _deposit(_recipient, 0, _amount);
     }
 
-    /**
-     * @notice Deposit ETH into the Liquidity Pool
-     * @param _user The address of the user
-     * @param _referral The address of the referral
-     * @return uint256 The amount of eETH minted to the caller
-     * @dev Used by ether.fan staking flow
-     */
-    function deposit(address _user, address _referral) external payable nonReentrant whenNotPaused returns (uint256) {
-        if (msg.sender != address(membershipManager)) revert IncorrectCaller();
-        blacklister.nonBlacklisted(_user);
-
-        emit Deposit(msg.sender, msg.value, SourceOfFunds.ETHER_FAN, _referral);
-
-        return _deposit(msg.sender, msg.value, 0);
-    }
-
     //--------------------------------------------------------------------------------------
     //----------------------------  WITHDRAW FUNCTIONS  -------------------------------------
     //--------------------------------------------------------------------------------------
@@ -254,14 +236,12 @@ contract LiquidityPool is Initializable, DeprecatedOZOwnable, UUPSUpgradeable, R
      * @param _recipient The address of the recipient
      * @param _amount The amount of ETH to withdraw
      * @return uint256 The amount of eETH burned
-     * @dev Only callable by the membership manager or the etherFi redemption manager
-     * Live rate withdraw for membershipManager and etherFiRedemptionManager.
+     * @dev Only callable by the etherFi redemption manager
+     * Live rate withdraw for etherFiRedemptionManager.
      * Burns shares at the live rate and pays ETH from the LP to `_recipient`.
      */
     function withdraw(address _recipient, uint256 _amount) external nonReentrant whenNotPaused nonDecreasingRate returns (uint256) {
-        if (msg.sender != address(membershipManager) && msg.sender != address(etherFiRedemptionManager)) {
-            revert IncorrectCaller();
-        }
+        if (msg.sender != address(etherFiRedemptionManager)) revert IncorrectCaller();
         uint256 share = sharesForWithdrawalAmount(_amount);
         if (eETH.balanceOf(msg.sender) < _amount) revert InsufficientLiquidity();
         if (_amount > type(uint128).max || _amount == 0 || share == 0) revert InvalidAmount();
@@ -308,48 +288,45 @@ contract LiquidityPool is Initializable, DeprecatedOZOwnable, UUPSUpgradeable, R
      * @notice request withdraw from pool and receive a WithdrawRequestNFT
      * @param recipient The address of the recipient
      * @param amount The amount of ETH to withdraw
-     * @return uint256 The requestId of the WithdrawRequestNFT
-     * @dev Transfers the amount of eETH from msg.senders account to the WithdrawRequestNFT contract & mints an NFT to the msg.sender
+     * @return requestIds The requestIds of the WithdrawRequestNFTs, in order
+     * @dev Transfers the amount of eETH from msg.senders account to the WithdrawRequestNFT contract & mints NFTs to the recipient.
+     *      An amount above maxWithdrawAmount is split into maxWithdrawAmount requests plus the remainder
+     *      (e.g. 2,500 ETH with a 1,000 ETH max becomes 1,000 + 1,000 + 500).
+     *      A remainder below minWithdrawAmount is topped up to the minimum from the chunk before it
+     *      (e.g. 1,000.00001 ETH becomes 999.99901 + 0.001). Every chunk is at least the minimum while
+     *      maxWithdrawAmount >= 2 * minWithdrawAmount. A total below minWithdrawAmount reverts.
      */
-    function requestWithdraw(address recipient, uint256 amount) public nonReentrant whenNotPaused nonBlacklisted returns (uint256) {
+    function requestWithdraw(address recipient, uint256 amount) public nonReentrant whenNotPaused nonBlacklisted returns (uint256[] memory requestIds) {
         blacklister.nonBlacklisted(recipient);
-        if (amount == 0) revert InvalidWithdrawalAmount();
-        if (amount < minWithdrawAmount || amount > maxWithdrawAmount) revert InvalidWithdrawalAmount();
-        uint256 share = sharesForAmount(amount);
-        if (share == 0) revert InvalidShareAmount();
+        uint256 minAmount = minWithdrawAmount;
+        if (amount == 0 || amount < minAmount) revert InvalidWithdrawalAmount();
+        uint256 chunkSize = maxWithdrawAmount;
+        requestIds = new uint256[]((amount + chunkSize - 1) / chunkSize);
+        for (uint256 i = 0; i < requestIds.length; i++) {
+            uint256 chunk = amount;
+            if (amount > chunkSize) chunk = amount - chunkSize < minAmount ? amount - minAmount : chunkSize;
+            uint256 share = sharesForAmount(chunk);
+            if (share == 0) revert InvalidShareAmount();
 
-        return _requestWithdraw(recipient, amount, share, SourceOfFunds.EETH);
+            requestIds[i] = _requestWithdraw(recipient, chunk, share, SourceOfFunds.EETH);
+            amount -= chunk;
+        }
     }
 
     /**
-     * @notice request withdraw from pool with signed permit data and receive a WithdrawRequestNFT
+     * @notice request withdraw from pool with signed permit data and receive WithdrawRequestNFTs
      * @param _owner The address of the owner
      * @param _amount The amount of ETH to withdraw
      * @param _permit The permit data to approve transfer of eETH
-     * @return uint256 The requestId of the WithdrawRequestNFT
+     * @return uint256[] The requestIds of the WithdrawRequestNFTs, in order
      * @dev accepts PermitInput signed data to approve transfer of eETH (EIP-2612) so withdraw request can happen in 1 tx
      */
-    function requestWithdrawWithPermit(address _owner, uint256 _amount, PermitInput calldata _permit) external returns (uint256)
+    function requestWithdrawWithPermit(address _owner, uint256 _amount, PermitInput calldata _permit) external returns (uint256[] memory)
     {
         try eETH.permit(msg.sender, address(this), _permit.value, _permit.deadline, _permit.v, _permit.r, _permit.s) {} catch {}
         return requestWithdraw(_owner, _amount);
     }
 
-    /**
-     * @notice request withdraw of some or all of the eETH backing a MembershipNFT and receive a WithdrawRequestNFT
-     * @param recipient The address of the recipient
-     * @param amount The amount of ETH to withdraw
-     * @param fee The fee amount not used anymore, only kept to maintain compatibility with existing code
-     * @return uint256 The requestId of the WithdrawRequestNFT
-     * @dev Transfers the amount of eETH from MembershipManager to the WithdrawRequestNFT contract & mints an NFT to the recipient
-     */
-    function requestMembershipNFTWithdraw(address recipient, uint256 amount, uint256 fee) public nonReentrant whenNotPaused returns (uint256) {
-        if (msg.sender != address(membershipManager)) revert IncorrectCaller();
-        uint256 share = sharesForAmount(amount);
-        if (amount > type(uint96).max || amount == 0 || share == 0) revert InvalidAmount();
-
-        return _requestWithdraw(recipient, amount, share, SourceOfFunds.ETHER_FAN);
-    }
 
 
     //--------------------------------------------------------------------------------------
@@ -597,7 +574,7 @@ contract LiquidityPool is Initializable, DeprecatedOZOwnable, UUPSUpgradeable, R
     }
 
     /**
-     * @notice Shared tail for requestWithdraw / requestMembershipNFTWithdraw: moves `amount` eETH
+     * @notice Tail of requestWithdraw: moves `amount` eETH
      * @param recipient The address of the recipient
      * @param amount The amount of eETH to move
      * @param share The share of eETH to move

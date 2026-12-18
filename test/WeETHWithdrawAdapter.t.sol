@@ -37,9 +37,9 @@ contract WeETHWithdrawAdapterTest is TestSetup {
 
     function _grantPauseUntilRoles() internal {
         vm.startPrank(roleRegistryInstance.owner());
-        // pauseContractUntil → GUARDIAN_ROLE; unpause + setPauseUntilDuration → OPERATION_MULTISIG_ROLE
+        // pauseContractUntil → GUARDIAN_ROLE; unpause → SUPER_GUARDIAN_ROLE; setPauseUntilDuration → OPERATION_TIMELOCK_ROLE
         roleRegistryInstance.grantRole(roleRegistryInstance.GUARDIAN_ROLE(), pauseUntilPauser);
-        roleRegistryInstance.grantRole(roleRegistryInstance.OPERATION_MULTISIG_ROLE(), unpauseUntilUnpauser);
+        roleRegistryInstance.grantRole(roleRegistryInstance.SUPER_GUARDIAN_ROLE(), unpauseUntilUnpauser);
         roleRegistryInstance.grantRole(roleRegistryInstance.OPERATION_TIMELOCK_ROLE(), pauseUntilDurationSetter);
         vm.stopPrank();
         if (block.timestamp < 1_700_000_000) vm.warp(1_700_000_000);
@@ -83,7 +83,7 @@ contract WeETHWithdrawAdapterTest is TestSetup {
         adapter.pauseUntil();
 
         vm.prank(bob);
-        vm.expectRevert(RoleRegistry.OnlyOperatingMultisig.selector);
+        vm.expectRevert(RoleRegistry.OnlySuperGuardian.selector);
         adapter.unpauseUntil();
     }
 
@@ -313,5 +313,26 @@ contract WeETHWithdrawAdapterTest is TestSetup {
             address(roleRegistryInstance),
             address(0)
         );
+    }
+
+
+    function test_requestWithdraw_abovePoolMax_splits() public {
+        uint256 max = liquidityPoolInstance.maxWithdrawAmount();
+        _setupUserWithWeETH(bob, 2 * max + 500 ether, type(uint256).max);
+        uint256 weEthAmount = weEthInstance.getWeETHByeETH(2 * max + 500 ether);
+        uint256 eEthAmount = weEthInstance.getEETHByWeETH(weEthAmount);
+
+        vm.prank(bob);
+        uint256[] memory requestIds = adapter.requestWithdraw(weEthAmount, bob);
+
+        assertEq(requestIds.length, 3, "chunk count");
+        uint256 total;
+        for (uint256 i = 0; i < 3; i++) {
+            uint256 amount = withdrawRequestNFTInstance.getRequest(requestIds[i]).amountOfEEth;
+            if (i < 2) assertEq(amount, max, "full chunk");
+            assertEq(withdrawRequestNFTInstance.ownerOf(requestIds[i]), bob, "chunk recipient");
+            total += amount;
+        }
+        assertEq(total, eEthAmount, "chunks sum to unwrapped eETH");
     }
 }
