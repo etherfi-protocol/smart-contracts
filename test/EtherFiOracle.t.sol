@@ -1106,21 +1106,19 @@ contract EtherFiOracleTest is TestSetup {
         new EtherFiAdmin(_defaultEtherFiAdminCtorAddrs(), 500, 1_000, 7200, 0, 500, 1000);
     }
 
-    function test_constructor_maxAcceptableValidatorFundingAmountPerDay_zero_is_allowed() public {
-        // _maxAcceptableValidatorFundingAmountPerDay = 0 signals "pause validator funding"
-        EtherFiAdmin zeroAllowed = new EtherFiAdmin(_defaultEtherFiAdminCtorAddrs(), 500, 1_000, 7200, 100_000 ether, 0, 1000);
-        assertEq(zeroAllowed.maxAcceptableValidatorFundingAmountPerDay(), 0);
-    }
-
-    /// A ceiling below 1 ETH is a validator count passed where wei is expected (the old argument was 100).
-    function test_constructor_maxAcceptableValidatorFundingAmountPerDay_rejectsCountSizedValue() public {
+    /// The ceiling is in wei: below one 2048 ETH deposit or above 1M ETH it is in the wrong unit,
+    /// such as the old validator-count argument (100) the upgrade scripts used to pass.
+    function test_constructor_maxAcceptableValidatorFundingAmountPerDay_bounds() public {
         IEtherFiAdmin.ConstructorAddresses memory addrs = _defaultEtherFiAdminCtorAddrs();
-        vm.expectRevert(EtherFiAdmin.InvalidMaxValidatorFundingAmountPerDay.selector);
-        new EtherFiAdmin(addrs, 500, 1_000, 7200, 100_000 ether, 100, 1000);
-        vm.expectRevert(EtherFiAdmin.InvalidMaxValidatorFundingAmountPerDay.selector);
-        new EtherFiAdmin(addrs, 500, 1_000, 7200, 100_000 ether, 1 ether - 1, 1000);
-        EtherFiAdmin oneEth = new EtherFiAdmin(addrs, 500, 1_000, 7200, 100_000 ether, 1 ether, 1000);
-        assertEq(oneEth.maxAcceptableValidatorFundingAmountPerDay(), 1 ether);
+        uint256[4] memory bad = [uint256(0), 100, 2048 ether - 1, 1_000_000 ether + 1];
+        for (uint256 i = 0; i < bad.length; i++) {
+            vm.expectRevert(EtherFiAdmin.InvalidMaxValidatorFundingAmountPerDay.selector);
+            new EtherFiAdmin(addrs, 500, 1_000, 7200, 100_000 ether, bad[i], 1000);
+        }
+        EtherFiAdmin low = new EtherFiAdmin(addrs, 500, 1_000, 7200, 100_000 ether, 2048 ether, 1000);
+        assertEq(low.maxAcceptableValidatorFundingAmountPerDay(), 2048 ether);
+        EtherFiAdmin high = new EtherFiAdmin(addrs, 500, 1_000, 7200, 100_000 ether, 1_000_000 ether, 1000);
+        assertEq(high.maxAcceptableValidatorFundingAmountPerDay(), 1_000_000 ether);
     }
 
     function test_executeValidatorApprovalTask() public {
@@ -2741,9 +2739,10 @@ contract EtherFiOracleTest is TestSetup {
         etherFiOracleInstance.unpublishReport(reportAtPeriod4, members);
     }
 
-    /// A validator id as the oracle reports it: the validator's pubkey hash, which has high bits set.
+    /// A validator id shaped like a pubkey hash (high bits set). Increasing in seed, so lists built
+    /// from increasing seeds satisfy the strictly-ascending rule.
     function _pubkeyHashId(uint256 seed) internal pure returns (uint256) {
-        return uint256(keccak256(abi.encode("validator", seed)));
+        return (1 << 255) + seed;
     }
 
     function _oneValidatorReport(uint256 id, uint256 amount) internal view returns (IEtherFiOracle.OracleReport memory report) {

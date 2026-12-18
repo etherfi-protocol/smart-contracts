@@ -25,6 +25,7 @@ contract EtherFiAdminFundingHarness is EtherFiAdmin {
 
 contract StakingManagerSizeStub {
     uint256 public constant MAX_VALIDATOR_SIZE_WEI = 2048 ether;
+    uint256 public constant MIN_FUNDING_AMOUNT = 1 ether;
 }
 
 contract RoleRegistryTimelockStub {
@@ -39,6 +40,7 @@ contract ValidatorFundingValidationTest is Test {
     uint256 internal constant MAX_ACCEPTABLE_CAP = 1_000_000 ether;
     string internal constant ERR_LENGTH = "EtherFiAdmin: validator funding amounts length mismatch";
     string internal constant ERR_LEGACY = "EtherFiAdmin: validator id is not a pubkey hash";
+    string internal constant ERR_ORDER = "EtherFiAdmin: validator ids not strictly ascending";
     string internal constant ERR_AMOUNT = "EtherFiAdmin: invalid validator funding amount";
     string internal constant ERR_CAP = "EtherFiAdmin: validator funding exceeds max per day";
 
@@ -69,6 +71,7 @@ contract ValidatorFundingValidationTest is Test {
         uint256 total;
         for (uint256 i = 0; i < ids.length; i++) {
             if (ids[i] < 2 ** 128) return (false, ERR_LEGACY);
+            if (i > 0 && ids[i] <= ids[i - 1]) return (false, ERR_ORDER);
             uint256 a = amounts[i];
             if (a < 1 ether || a > 2048 ether || a % 1 gwei != 0) return (false, ERR_AMOUNT);
             total += a;
@@ -97,6 +100,18 @@ contract ValidatorFundingValidationTest is Test {
         (bool wantOk, string memory wantErr) = _model(ids, amounts, elapsed, cap);
         assertEq(ok, wantOk, "validity differs from model");
         assertEq(err, wantErr, "reason differs from model");
+    }
+
+    function _sortAscending(uint256[] memory a) internal pure {
+        for (uint256 i = 1; i < a.length; i++) {
+            uint256 v = a[i];
+            uint256 j = i;
+            while (j > 0 && a[j - 1] > v) {
+                a[j] = a[j - 1];
+                j--;
+            }
+            a[j] = v;
+        }
     }
 
     function _hashId(uint256 seed) internal pure returns (uint256) {
@@ -154,6 +169,8 @@ contract ValidatorFundingValidationTest is Test {
             uint256 s = uint256(keccak256(abi.encode(seed, "id", i)));
             ids[i] = clean ? _hashId(s) : _id(s);
         }
+        // Clean draws are sorted; a few dirty draws are sorted too so later checks are reached.
+        if (clean || seed % 5 == 0) _sortAscending(ids);
         for (uint256 i = 0; i < amountsLen; i++) {
             uint256 s = uint256(keccak256(abi.encode(seed, "amount", i)));
             amounts[i] = clean ? 1 ether + (s % (2047 ether / 1 gwei + 1)) * 1 gwei : _amount(s);
@@ -201,6 +218,7 @@ contract ValidatorFundingValidationTest is Test {
             left -= a;
         }
         require(left == 0, "split did not spend the total");
+        _sortAscending(ids);
     }
 
     /// The pre-gwei boundary, in wei: the allowance itself passes, one wei above fails.
@@ -266,6 +284,38 @@ contract ValidatorFundingValidationTest is Test {
         assertTrue(ok);
     }
 
+    function test_duplicateIdRejected() public {
+        uint256[] memory ids = new uint256[](2);
+        (ids[0], ids[1]) = (_hashId(1), _hashId(1));
+        uint256[] memory amounts = new uint256[](2);
+        (amounts[0], amounts[1]) = (31 ether, 31 ether);
+        harness.setCapUnchecked(MAX_ACCEPTABLE_CAP);
+        (bool ok, string memory err) = harness.validateValidatorApprovals(_report(ids, amounts), 1 days);
+        assertFalse(ok);
+        assertEq(err, ERR_ORDER);
+    }
+
+    function test_descendingPairRejected() public {
+        uint256[] memory ids = new uint256[](2);
+        (ids[0], ids[1]) = ((1 << 255) + 1, 1 << 255);
+        uint256[] memory amounts = new uint256[](2);
+        (amounts[0], amounts[1]) = (31 ether, 31 ether);
+        harness.setCapUnchecked(MAX_ACCEPTABLE_CAP);
+        (bool ok, string memory err) = harness.validateValidatorApprovals(_report(ids, amounts), 1 days);
+        assertFalse(ok);
+        assertEq(err, ERR_ORDER);
+    }
+
+    function test_strictlyAscendingListPasses() public {
+        uint256[] memory ids = new uint256[](3);
+        (ids[0], ids[1], ids[2]) = (1 << 128, (1 << 128) + 1, type(uint256).max);
+        uint256[] memory amounts = new uint256[](3);
+        (amounts[0], amounts[1], amounts[2]) = (1 ether, 2048 ether, 31 ether);
+        harness.setCapUnchecked(MAX_ACCEPTABLE_CAP);
+        (bool ok,) = harness.validateValidatorApprovals(_report(ids, amounts), 1 days);
+        assertTrue(ok);
+    }
+
     function test_idBoundaries() public {
         uint256[4] memory cases = [uint256(0), 1, 2 ** 128 - 1, 2 ** 128];
         bool[4] memory valid = [false, false, false, true];
@@ -297,7 +347,7 @@ contract ValidatorFundingValidationTest is Test {
     function test_elapsedZeroNeverReachesFundingCheck() public {
         (uint256[] memory ids, uint256[] memory amounts) = _one(_hashId(1), 31 ether);
         harness.setCapUnchecked(MAX_ACCEPTABLE_CAP);
-        vm.expectRevert();
+        vm.expectRevert(stdError.divisionError);
         harness.validateValidatorApprovals(_report(ids, amounts), 0);
     }
 }
