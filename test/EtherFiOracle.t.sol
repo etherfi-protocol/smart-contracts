@@ -1142,26 +1142,16 @@ contract EtherFiOracleTest is TestSetup {
         assertEq(exists, true);
         assertEq(completed, false);
 
-        // Execute the validator approval task
-        // A zeroed pubkey does not hash to the task's id, so execution may revert in
-        // EtherFiAdmin._fundValidators; the task bookkeeping is what this test covers.
+        // The id is not the hash of a real pubkey, so execution reverts and the task stays open.
+        // Successful execution is covered in ValidatorFundingTasks.t.sol.
         bytes[] memory pubKeys = new bytes[](1);
         pubKeys[0] = new bytes(48);
-
-        // This might revert if the liquidity pool doesn't accept empty pubKeys/signatures
-        // Let's test that the task exists and can be executed
         vm.prank(alice);
-        // If this reverts, it's likely due to invalid pubKeys/signatures, not the task logic
-        try etherFiAdminInstance.executeValidatorApprovalTask(reportHash, report.validatorsToApprove, report.validatorFundingAmounts, pubKeys) {
-            (completed, exists) = etherFiAdminInstance.validatorApprovalTaskStatus(taskHash);
-            assertEq(completed, true);
-            assertEq(exists, true);
-        } catch {
-            // If it reverts, at least verify the task was created correctly
-            (completed, exists) = etherFiAdminInstance.validatorApprovalTaskStatus(taskHash);
-            assertEq(exists, true);
-            assertEq(completed, false);
-        }
+        vm.expectRevert(EtherFiAdmin.PubkeyDoesNotMatchValidatorId.selector);
+        etherFiAdminInstance.executeValidatorApprovalTask(reportHash, report.validatorsToApprove, report.validatorFundingAmounts, pubKeys);
+        (completed, exists) = etherFiAdminInstance.validatorApprovalTaskStatus(taskHash);
+        assertEq(exists, true);
+        assertEq(completed, false);
     }
 
     function test_executeValidatorApprovalTask_noConsensus() public {

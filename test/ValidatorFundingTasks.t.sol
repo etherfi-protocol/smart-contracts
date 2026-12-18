@@ -1,0 +1,638 @@
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.27;
+
+import "@tests/TestSetup.sol";
+
+/// Stands in for an EtherFiNode: StakingManager only asks a linked node for its EigenPod.
+contract FundingNodeStub {
+    address public immutable pod;
+
+    constructor(address _pod) {
+        pod = _pod;
+    }
+
+    function getEigenPod() external view returns (address) {
+        return pod;
+    }
+}
+
+/// Shared helpers for the funding tests and the funding invariant handler.
+abstract contract ValidatorFundingFixture is TestSetup {
+    bytes32 internal constant DEPOSIT_EVENT = keccak256("DepositEvent(bytes,bytes,bytes,bytes,bytes)");
+
+    uint256 internal nextLegacyId = 1_000_000;
+
+    struct Deposit {
+        bytes pubkey;
+        bytes credentials;
+        uint256 amount;
+        bytes signature;
+    }
+
+    function _setUpFunding() internal {
+        setUpTests();
+        vm.roll(0);
+        // One committee member reaches consensus alone.
+        vm.prank(owner);
+        etherFiOracleInstance.manageCommitteeMember(bob, false, 1);
+        vm.startPrank(alice);
+        etherFiAdminInstance.updateMaxFinalizedWithdrawalAmountPerDay(10_000 ether);
+        etherFiAdminInstance.updateMaxValidatorFundingAmountPerDay(1_000_000 ether);
+        vm.stopPrank();
+        _moveClock(1024 + 2 * 32);
+    }
+
+    function _pubkey(uint256 seed) internal pure returns (bytes memory pk) {
+        pk = abi.encodePacked(keccak256(abi.encode("pk", seed)), bytes16(keccak256(abi.encode("pk2", seed))));
+    }
+
+    function _idOf(bytes memory pk) internal pure returns (uint256) {
+        return uint256(sha256(abi.encodePacked(pk, bytes16(0))));
+    }
+
+    function _newNode(bool withPod) internal returns (address) {
+        address pod = withPod ? address(uint160(uint256(keccak256(abi.encode("pod", nextLegacyId))))) : address(0);
+        return address(new FundingNodeStub(pod));
+    }
+
+    function _link(bytes memory pk, address node) internal {
+        vm.prank(address(stakingManagerInstance));
+        managerInstance.linkPubkeyToNode(pk, node, nextLegacyId++);
+    }
+
+    function _expectedCredentials(address node) internal view returns (bytes memory) {
+        address pod = FundingNodeStub(node).pod();
+        return abi.encodePacked(bytes1(0x02), bytes11(0), pod == address(0) ? node : pod);
+    }
+
+    function _fundLp(uint256 amount) internal {
+        address depositor = address(0xD0D0);
+        vm.deal(depositor, amount);
+        vm.prank(depositor);
+        liquidityPoolInstance.deposit{value: amount}();
+    }
+
+    function _fundingReport(uint256[] memory ids, uint256[] memory amounts)
+        internal
+        view
+        returns (IEtherFiOracle.OracleReport memory report)
+    {
+        report = _emptyOracleReport();
+        report.validatorsToApprove = ids;
+        report.validatorFundingAmounts = amounts;
+    }
+
+    /// Reaches consensus on the next report window. Returns the report hash.
+    function _publish(IEtherFiOracle.OracleReport memory report) internal returns (bytes32) {
+        _moveClock(1024);
+        _initReportBlockStamp(report);
+        uint32 currentEpoch = etherFiOracleInstance.computeSlotAtTimestamp(block.timestamp) / 32;
+        uint32 reportEpoch = report.refSlotTo / 32 + 3;
+        if (currentEpoch < reportEpoch) _moveClock(int256(uint256(32 * (reportEpoch - currentEpoch))));
+        vm.prank(alice);
+        etherFiOracleInstance.submitReport(report);
+        _moveClock(int256(uint256(etherFiAdminInstance.postReportWaitTimeInSlots()) + 1));
+        return etherFiOracleInstance.generateReportHash(report);
+    }
+
+    function _publishAndExecute(IEtherFiOracle.OracleReport memory report) internal returns (bytes32 reportHash) {
+        reportHash = _publish(report);
+        etherFiAdminInstance.executeTasks(report);
+    }
+
+    function _taskHash(bytes32 reportHash, uint256[] memory ids, uint256[] memory amounts) internal pure returns (bytes32) {
+        return keccak256(abi.encode(reportHash, ids, amounts));
+    }
+
+    function _depositsFrom(Vm.Log[] memory logs) internal view returns (Deposit[] memory out) {
+        uint256 n;
+        for (uint256 i = 0; i < logs.length; i++) {
+            if (logs[i].emitter == address(depositContractEth2) && logs[i].topics[0] == DEPOSIT_EVENT) n++;
+        }
+        out = new Deposit[](n);
+        n = 0;
+        for (uint256 i = 0; i < logs.length; i++) {
+            if (logs[i].emitter != address(depositContractEth2) || logs[i].topics[0] != DEPOSIT_EVENT) continue;
+            (bytes memory pk, bytes memory wc, bytes memory amountLe, bytes memory sig,) =
+                abi.decode(logs[i].data, (bytes, bytes, bytes, bytes, bytes));
+            out[n++] = Deposit(pk, wc, _leGweiToWei(amountLe), sig);
+        }
+    }
+
+    function _leGweiToWei(bytes memory le) internal pure returns (uint256 gwei_) {
+        for (uint256 i = 0; i < le.length; i++) {
+            gwei_ |= uint256(uint8(le[i])) << (8 * i);
+        }
+        gwei_ *= 1 gwei;
+    }
+
+    function _fundings(bytes[] memory pks, uint256[] memory amounts)
+        internal
+        pure
+        returns (IStakingManager.ValidatorFunding[] memory f)
+    {
+        f = new IStakingManager.ValidatorFunding[](pks.length);
+        for (uint256 i = 0; i < pks.length; i++) {
+            f[i] = IStakingManager.ValidatorFunding({publicKey: pks[i], amount: amounts[i]});
+        }
+    }
+}
+
+contract ValidatorFundingTasksTest is ValidatorFundingFixture {
+    function setUp() public {
+        _setUpFunding();
+    }
+
+    /// n linked validators on alternating pod / pod-less nodes, with ids and pubkeys.
+    function _validators(uint256 n, uint256 seed)
+        internal
+        returns (uint256[] memory ids, bytes[] memory pks, address[] memory nodes)
+    {
+        ids = new uint256[](n);
+        pks = new bytes[](n);
+        nodes = new address[](n);
+        for (uint256 i = 0; i < n; i++) {
+            pks[i] = _pubkey(uint256(keccak256(abi.encode(seed, i))));
+            ids[i] = _idOf(pks[i]);
+            nodes[i] = _newNode(i % 2 == 0);
+            _link(pks[i], nodes[i]);
+        }
+    }
+
+    function _filled(uint256 n, uint256 value) internal pure returns (uint256[] memory a) {
+        a = new uint256[](n);
+        for (uint256 i = 0; i < n; i++) a[i] = value;
+    }
+
+    //--------------------------------------------------------------------------------------
+    // Task lifecycle
+    //--------------------------------------------------------------------------------------
+
+    function test_taskLifecycle_executeOnce() public {
+        (uint256[] memory ids, bytes[] memory pks,) = _validators(2, 1);
+        uint256[] memory amounts = new uint256[](2);
+        amounts[0] = 31 ether;
+        amounts[1] = 2048 ether;
+        _fundLp(5000 ether);
+
+        bytes32 reportHash = _publishAndExecute(_fundingReport(ids, amounts));
+        bytes32 taskHash = _taskHash(reportHash, ids, amounts);
+
+        uint256 depositBefore = address(depositContractEth2).balance;
+        vm.prank(alice);
+        etherFiAdminInstance.executeValidatorApprovalTask(reportHash, ids, amounts, pks);
+        assertEq(address(depositContractEth2).balance - depositBefore, 2079 ether);
+        (bool completed, bool exists) = etherFiAdminInstance.validatorApprovalTaskStatus(taskHash);
+        assertTrue(completed && exists);
+
+        vm.prank(alice);
+        vm.expectRevert(EtherFiAdmin.TaskAlreadyCompleted.selector);
+        etherFiAdminInstance.executeValidatorApprovalTask(reportHash, ids, amounts, pks);
+        assertEq(address(depositContractEth2).balance - depositBefore, 2079 ether);
+    }
+
+    function test_taskLifecycle_invalidateBlocksExecution() public {
+        (uint256[] memory ids, bytes[] memory pks,) = _validators(1, 2);
+        uint256[] memory amounts = _filled(1, 31 ether);
+        _fundLp(100 ether);
+        bytes32 reportHash = _publishAndExecute(_fundingReport(ids, amounts));
+
+        vm.prank(alice);
+        etherFiAdminInstance.invalidateValidatorApprovalTask(reportHash, ids, amounts);
+
+        vm.prank(alice);
+        vm.expectRevert(EtherFiAdmin.TaskDoesNotExist.selector);
+        etherFiAdminInstance.executeValidatorApprovalTask(reportHash, ids, amounts, pks);
+
+        vm.prank(alice);
+        vm.expectRevert(EtherFiAdmin.TaskDoesNotExist.selector);
+        etherFiAdminInstance.invalidateValidatorApprovalTask(reportHash, ids, amounts);
+    }
+
+    /// Any change to the amounts or ids (value, order, subset) misses the task.
+    function testFuzz_executeWithTamperedAmountsFails(uint256 which, uint256 delta, uint8 mode) public {
+        (uint256[] memory ids, bytes[] memory pks,) = _validators(3, 3);
+        uint256[] memory amounts = new uint256[](3);
+        amounts[0] = 31 ether;
+        amounts[1] = 100 ether;
+        amounts[2] = 1 ether;
+        _fundLp(1000 ether);
+        bytes32 reportHash = _publishAndExecute(_fundingReport(ids, amounts));
+
+        which = bound(which, 0, 2);
+        uint256[] memory badIds = ids;
+        uint256[] memory badAmounts = new uint256[](3);
+        bytes[] memory badPks = pks;
+        for (uint256 i = 0; i < 3; i++) badAmounts[i] = amounts[i];
+        mode = uint8(bound(mode, 0, 2));
+        if (mode == 0) {
+            badAmounts[which] = bound(delta, 1 ether, 2048 ether) / 1 gwei * 1 gwei;
+            vm.assume(badAmounts[which] != amounts[which]);
+        } else if (mode == 1) {
+            // swap two entries: same multiset, different order
+            uint256 j = (which + 1) % 3;
+            badIds = new uint256[](3);
+            badPks = new bytes[](3);
+            for (uint256 i = 0; i < 3; i++) (badIds[i], badPks[i]) = (ids[i], pks[i]);
+            (badIds[which], badIds[j]) = (badIds[j], badIds[which]);
+            (badPks[which], badPks[j]) = (badPks[j], badPks[which]);
+            (badAmounts[which], badAmounts[j]) = (badAmounts[j], badAmounts[which]);
+            vm.assume(badAmounts[which] != badAmounts[j]);
+        } else {
+            badIds = new uint256[](2);
+            badAmounts = new uint256[](2);
+            badPks = new bytes[](2);
+            for (uint256 i = 0; i < 2; i++) (badIds[i], badAmounts[i], badPks[i]) = (ids[i], amounts[i], pks[i]);
+        }
+        vm.prank(alice);
+        vm.expectRevert(EtherFiAdmin.TaskDoesNotExist.selector);
+        etherFiAdminInstance.executeValidatorApprovalTask(reportHash, badIds, badAmounts, badPks);
+    }
+
+    function testFuzz_wrongPubkeyRejected(uint256 seed) public {
+        (uint256[] memory ids, bytes[] memory pks,) = _validators(2, 4);
+        uint256[] memory amounts = _filled(2, 31 ether);
+        _fundLp(100 ether);
+        bytes32 reportHash = _publishAndExecute(_fundingReport(ids, amounts));
+
+        bytes[] memory bad = new bytes[](2);
+        bad[0] = pks[0];
+        bad[1] = _pubkey(seed);
+        vm.assume(keccak256(bad[1]) != keccak256(pks[1]));
+        // A linked pubkey that hashes to another id is rejected the same way.
+        if (seed % 2 == 0) _link(bad[1], _newNode(true));
+        vm.prank(alice);
+        vm.expectRevert(EtherFiAdmin.PubkeyDoesNotMatchValidatorId.selector);
+        etherFiAdminInstance.executeValidatorApprovalTask(reportHash, ids, amounts, bad);
+    }
+
+    function test_executeLengthMismatchReverts() public {
+        (uint256[] memory ids, bytes[] memory pks,) = _validators(2, 5);
+        uint256[] memory amounts = _filled(2, 31 ether);
+        _fundLp(100 ether);
+        bytes32 reportHash = _publishAndExecute(_fundingReport(ids, amounts));
+
+        bytes[] memory shortPks = new bytes[](1);
+        shortPks[0] = pks[0];
+        vm.prank(alice);
+        vm.expectRevert(EtherFiAdmin.InvalidArrayLengths.selector);
+        etherFiAdminInstance.executeValidatorApprovalTask(reportHash, ids, amounts, shortPks);
+    }
+
+    function test_unlinkedPubkeyKeepsTaskOpen() public {
+        bytes[] memory pks = new bytes[](1);
+        pks[0] = _pubkey(6);
+        uint256[] memory ids = new uint256[](1);
+        ids[0] = _idOf(pks[0]);
+        uint256[] memory amounts = _filled(1, 31 ether);
+        _fundLp(100 ether);
+        bytes32 reportHash = _publishAndExecute(_fundingReport(ids, amounts));
+        uint256 lpBefore = liquidityPoolInstance.totalValueInLp();
+
+        vm.prank(alice);
+        vm.expectRevert(IStakingManager.UnlinkedPubkey.selector);
+        etherFiAdminInstance.executeValidatorApprovalTask(reportHash, ids, amounts, pks);
+        (bool completed, bool exists) = etherFiAdminInstance.validatorApprovalTaskStatus(_taskHash(reportHash, ids, amounts));
+        assertTrue(exists && !completed);
+        assertEq(liquidityPoolInstance.totalValueInLp(), lpBefore);
+    }
+
+    function test_partialFailureMidBatchIsAtomic() public {
+        (uint256[] memory ids, bytes[] memory pks,) = _validators(3, 7);
+        // Replace the middle validator with one that is not linked yet.
+        pks[1] = _pubkey(777);
+        ids[1] = _idOf(pks[1]);
+        uint256[] memory amounts = _filled(3, 31 ether);
+        _fundLp(200 ether);
+        bytes32 reportHash = _publishAndExecute(_fundingReport(ids, amounts));
+        uint256 depositBefore = address(depositContractEth2).balance;
+        uint256 lpBefore = liquidityPoolInstance.totalValueInLp();
+
+        vm.prank(alice);
+        vm.expectRevert(IStakingManager.UnlinkedPubkey.selector);
+        etherFiAdminInstance.executeValidatorApprovalTask(reportHash, ids, amounts, pks);
+        assertEq(address(depositContractEth2).balance, depositBefore);
+        assertEq(liquidityPoolInstance.totalValueInLp(), lpBefore);
+
+        // Once linked, the same task runs.
+        _link(pks[1], _newNode(false));
+        vm.prank(alice);
+        etherFiAdminInstance.executeValidatorApprovalTask(reportHash, ids, amounts, pks);
+        assertEq(address(depositContractEth2).balance - depositBefore, 93 ether);
+    }
+
+    function test_executeAndInvalidateAccessControl() public {
+        (uint256[] memory ids, bytes[] memory pks,) = _validators(1, 8);
+        uint256[] memory amounts = _filled(1, 31 ether);
+        _fundLp(100 ether);
+        bytes32 reportHash = _publishAndExecute(_fundingReport(ids, amounts));
+
+        vm.prank(chad);
+        vm.expectRevert();
+        etherFiAdminInstance.executeValidatorApprovalTask(reportHash, ids, amounts, pks);
+        vm.prank(chad);
+        vm.expectRevert();
+        etherFiAdminInstance.invalidateValidatorApprovalTask(reportHash, ids, amounts);
+    }
+
+    function test_taskStaysExecutableAcrossLaterReports() public {
+        (uint256[] memory ids, bytes[] memory pks,) = _validators(1, 9);
+        uint256[] memory amounts = _filled(1, 31 ether);
+        _fundLp(100 ether);
+        bytes32 reportHash = _publishAndExecute(_fundingReport(ids, amounts));
+        _publishAndExecute(_emptyOracleReport());
+        _publishAndExecute(_emptyOracleReport());
+
+        vm.prank(alice);
+        etherFiAdminInstance.executeValidatorApprovalTask(reportHash, ids, amounts, pks);
+    }
+
+    /// One report may name the same validator twice: both entries are funded. The oracle dedupes.
+    function test_duplicateIdInOneReportFundsTwice() public {
+        (uint256[] memory ids1, bytes[] memory pks1,) = _validators(1, 10);
+        uint256[] memory ids = new uint256[](2);
+        bytes[] memory pks = new bytes[](2);
+        (ids[0], ids[1], pks[0], pks[1]) = (ids1[0], ids1[0], pks1[0], pks1[0]);
+        uint256[] memory amounts = _filled(2, 2048 ether);
+        _fundLp(5000 ether);
+        bytes32 reportHash = _publishAndExecute(_fundingReport(ids, amounts));
+        uint256 depositBefore = address(depositContractEth2).balance;
+        vm.prank(alice);
+        etherFiAdminInstance.executeValidatorApprovalTask(reportHash, ids, amounts, pks);
+        assertEq(address(depositContractEth2).balance - depositBefore, 4096 ether);
+    }
+
+    /// Two byte-identical batches collide on the task hash and revert the whole report.
+    function test_identicalBatchesRevertWholeReport() public {
+        vm.prank(alice);
+        etherFiAdminInstance.setValidatorTaskBatchSize(1);
+        (uint256[] memory ids1,,) = _validators(1, 11);
+        uint256[] memory ids = new uint256[](2);
+        (ids[0], ids[1]) = (ids1[0], ids1[0]);
+        IEtherFiOracle.OracleReport memory report = _fundingReport(ids, _filled(2, 31 ether));
+        _publish(report);
+        uint32 handledBefore = etherFiAdminInstance.lastHandledReportRefSlot();
+        vm.expectRevert(EtherFiAdmin.TaskAlreadyExists.selector);
+        etherFiAdminInstance.executeTasks(report);
+        assertEq(etherFiAdminInstance.lastHandledReportRefSlot(), handledBefore);
+    }
+
+    function test_invalidFundingRevertsWholeReport() public {
+        (uint256[] memory ids,,) = _validators(1, 12);
+        IEtherFiOracle.OracleReport memory report = _fundingReport(ids, _filled(1, 31 ether + 1));
+        report.accruedRewards = 1 ether;
+        _publish(report);
+        uint256 pooledBefore = liquidityPoolInstance.getTotalPooledEther();
+        vm.expectRevert(
+            abi.encodeWithSelector(EtherFiAdmin.ReportValidationFailed.selector, "EtherFiAdmin: invalid validator funding amount")
+        );
+        etherFiAdminInstance.executeTasks(report);
+        assertEq(liquidityPoolInstance.getTotalPooledEther(), pooledBefore);
+    }
+
+    /// Batches split by validatorTaskBatchSize; each task hash and Created event binds its slice.
+    function testFuzz_batchSplittingBindsAmounts(uint8 n, uint8 batchSize, uint256 seed) public {
+        n = uint8(bound(n, 1, 12));
+        batchSize = uint8(bound(batchSize, 1, 5));
+        vm.prank(alice);
+        etherFiAdminInstance.setValidatorTaskBatchSize(batchSize);
+        (uint256[] memory ids, bytes[] memory pks,) = _validators(n, seed);
+        uint256[] memory amounts = new uint256[](n);
+        for (uint256 i = 0; i < n; i++) {
+            amounts[i] = 1 ether + (uint256(keccak256(abi.encode(seed, i))) % 100) * 1 ether;
+        }
+        _fundLp(20_000 ether);
+        IEtherFiOracle.OracleReport memory report = _fundingReport(ids, amounts);
+        bytes32 reportHash = _publish(report);
+
+        vm.recordLogs();
+        etherFiAdminInstance.executeTasks(report);
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+        bytes32 createdTopic = keccak256("ValidatorApprovalTaskCreated(bytes32,bytes32,uint256[],uint256[])");
+        uint256 seen;
+        for (uint256 l = 0; l < logs.length; l++) {
+            if (logs[l].emitter != address(etherFiAdminInstance) || logs[l].topics[0] != createdTopic) continue;
+            (uint256[] memory evIds, uint256[] memory evAmounts) = abi.decode(logs[l].data, (uint256[], uint256[]));
+            uint256 start = seen * batchSize;
+            assertEq(evIds.length, evAmounts.length);
+            for (uint256 k = 0; k < evIds.length; k++) {
+                assertEq(evIds[k], ids[start + k]);
+                assertEq(evAmounts[k], amounts[start + k]);
+            }
+            assertEq(logs[l].topics[1], _taskHash(reportHash, evIds, evAmounts));
+            assertEq(logs[l].topics[2], reportHash);
+
+            bytes[] memory batchPks = new bytes[](evIds.length);
+            for (uint256 k = 0; k < evIds.length; k++) batchPks[k] = pks[start + k];
+            vm.prank(alice);
+            etherFiAdminInstance.executeValidatorApprovalTask(reportHash, evIds, evAmounts, batchPks);
+            seen++;
+        }
+        assertEq(seen, (uint256(n) + batchSize - 1) / batchSize);
+    }
+
+    //--------------------------------------------------------------------------------------
+    // Report hash
+    //--------------------------------------------------------------------------------------
+
+    function testFuzz_reportHashBindsAmounts(uint256 a, uint256 b) public view {
+        vm.assume(a != b);
+        uint256[] memory ids = new uint256[](1);
+        ids[0] = 1 << 255;
+        uint256[] memory amountsA = _filled(1, a);
+        uint256[] memory amountsB = _filled(1, b);
+        assertNotEq(
+            etherFiOracleInstance.generateReportHash(_fundingReport(ids, amountsA)),
+            etherFiOracleInstance.generateReportHash(_fundingReport(ids, amountsB))
+        );
+    }
+
+    /// Pins chunk2 to keccak256(abi.encode(validatorsToApprove, validatorFundingAmounts)).
+    function test_reportHashChunk2Layout() public view {
+        uint256[] memory ids = new uint256[](2);
+        (ids[0], ids[1]) = (1 << 255, (1 << 255) + 1);
+        uint256[] memory amounts = new uint256[](2);
+        (amounts[0], amounts[1]) = (31 ether, 1900 ether);
+        IEtherFiOracle.OracleReport memory r = _fundingReport(ids, amounts);
+        bytes32 chunk1 = keccak256(
+            abi.encode(r.consensusVersion, r.refSlotFrom, r.refSlotTo, r.refBlockFrom, r.refBlockTo, r.accruedRewards, r.protocolFees)
+        );
+        bytes32 chunk2 = keccak256(abi.encode(ids, amounts));
+        bytes32 chunk3 = keccak256(abi.encode(r.lastFinalizedWithdrawalRequestId, r.finalizedWithdrawalAmount));
+        assertEq(etherFiOracleInstance.generateReportHash(r), keccak256(abi.encode(chunk1, chunk2, chunk3)));
+    }
+
+    //--------------------------------------------------------------------------------------
+    // LiquidityPool.fundValidators
+    //--------------------------------------------------------------------------------------
+
+    function test_fundingAboveTotalValueInLpReverts() public {
+        (uint256[] memory ids, bytes[] memory pks,) = _validators(1, 20);
+        uint256[] memory amounts = _filled(1, 50 ether);
+        _fundLp(40 ether);
+        // The LP holds enough ETH, but not enough of it is accounted as free.
+        vm.deal(address(liquidityPoolInstance), address(liquidityPoolInstance).balance + 100 ether);
+        bytes32 reportHash = _publishAndExecute(_fundingReport(ids, amounts));
+
+        vm.prank(alice);
+        vm.expectRevert(LiquidityPool.InsufficientLiquidity.selector);
+        etherFiAdminInstance.executeValidatorApprovalTask(reportHash, ids, amounts, pks);
+        (bool completed,) = etherFiAdminInstance.validatorApprovalTaskStatus(_taskHash(reportHash, ids, amounts));
+        assertFalse(completed);
+    }
+
+    function test_fundingExactlyTotalValueInLp() public {
+        (uint256[] memory ids, bytes[] memory pks,) = _validators(1, 21);
+        _fundLp(64 ether);
+        uint256 free = liquidityPoolInstance.totalValueInLp();
+        uint256[] memory amounts = _filled(1, free);
+        bytes32 reportHash = _publishAndExecute(_fundingReport(ids, amounts));
+        vm.prank(alice);
+        etherFiAdminInstance.executeValidatorApprovalTask(reportHash, ids, amounts, pks);
+        assertEq(liquidityPoolInstance.totalValueInLp(), 0);
+    }
+
+    function test_pausedLpBlocksFundingAndKeepsTaskOpen() public {
+        (uint256[] memory ids, bytes[] memory pks,) = _validators(1, 22);
+        uint256[] memory amounts = _filled(1, 31 ether);
+        _fundLp(100 ether);
+        bytes32 reportHash = _publishAndExecute(_fundingReport(ids, amounts));
+
+        // Clear the pauser cooldown, which counts from timestamp 0 for a pauser that never paused.
+        vm.warp(block.timestamp + 40 days);
+        vm.prank(alice);
+        liquidityPoolInstance.pauseUntil();
+        vm.prank(alice);
+        vm.expectRevert();
+        etherFiAdminInstance.executeValidatorApprovalTask(reportHash, ids, amounts, pks);
+        vm.prank(alice);
+        vm.expectRevert();
+        liquidityPoolInstance.fundValidators(_fundings(pks, amounts));
+        (bool completed,) = etherFiAdminInstance.validatorApprovalTaskStatus(_taskHash(reportHash, ids, amounts));
+        assertFalse(completed);
+
+        vm.prank(alice);
+        liquidityPoolInstance.unpauseUntil();
+        vm.prank(alice);
+        etherFiAdminInstance.executeValidatorApprovalTask(reportHash, ids, amounts, pks);
+    }
+
+    function test_lpFundAccessControl() public {
+        (, bytes[] memory pks,) = _validators(1, 23);
+        _fundLp(100 ether);
+        vm.prank(chad);
+        vm.expectRevert(RoleRegistry.OnlyOracleOperations.selector);
+        liquidityPoolInstance.fundValidators(_fundings(pks, _filled(1, 31 ether)));
+    }
+
+    function test_lpEmptyFundingsIsNoop() public {
+        _fundLp(100 ether);
+        uint256 inLp = liquidityPoolInstance.totalValueInLp();
+        uint256 outLp = liquidityPoolInstance.totalValueOutOfLp();
+        vm.prank(alice);
+        liquidityPoolInstance.fundValidators(new IStakingManager.ValidatorFunding[](0));
+        assertEq(liquidityPoolInstance.totalValueInLp(), inLp);
+        assertEq(liquidityPoolInstance.totalValueOutOfLp(), outLp);
+    }
+
+    //--------------------------------------------------------------------------------------
+    // StakingManager.fundValidators
+    //--------------------------------------------------------------------------------------
+
+    /// Credentials come from the linked node: its pod when it has one, else the node itself.
+    function testFuzz_depositsLandOnNodeCredentials(uint256 seed, uint256 rawAmount, bool withPod) public {
+        bytes[] memory pks = new bytes[](1);
+        pks[0] = _pubkey(seed);
+        address node = _newNode(withPod);
+        _link(pks[0], node);
+        uint256 amount = bound(rawAmount, 1 ether, 2048 ether) / 1 gwei * 1 gwei;
+        _fundLp(amount);
+
+        vm.recordLogs();
+        vm.prank(alice);
+        liquidityPoolInstance.fundValidators(_fundings(pks, _filled(1, amount)));
+        Deposit[] memory d = _depositsFrom(vm.getRecordedLogs());
+        assertEq(d.length, 1);
+        assertEq(d[0].pubkey, pks[0]);
+        assertEq(d[0].credentials, _expectedCredentials(node));
+        assertEq(d[0].amount, amount);
+        assertEq(d[0].signature, new bytes(96));
+    }
+
+    function test_smRejectsUnlinkedAndBadLengthPubkeys() public {
+        _fundLp(100 ether);
+        bytes[] memory pks = new bytes[](1);
+        pks[0] = _pubkey(30);
+        vm.prank(alice);
+        vm.expectRevert(IStakingManager.UnlinkedPubkey.selector);
+        liquidityPoolInstance.fundValidators(_fundings(pks, _filled(1, 31 ether)));
+
+        pks[0] = new bytes(47);
+        vm.prank(alice);
+        vm.expectRevert(IStakingManager.InvalidPubKeyLength.selector);
+        liquidityPoolInstance.fundValidators(_fundings(pks, _filled(1, 31 ether)));
+    }
+
+    function testFuzz_smAmountRule(uint256 gweiAmount, bool extraWei) public {
+        (, bytes[] memory pks,) = _validators(1, 31);
+        // Whole-gwei amounts across both bounds, and sometimes one wei more.
+        uint256 amount = bound(gweiAmount, 0, 2100 ether / 1 gwei) * 1 gwei + (extraWei ? 1 : 0);
+        _fundLp(2101 ether);
+        bool legal = amount >= 1 ether && amount <= 2048 ether && amount % 1 gwei == 0;
+        vm.prank(alice);
+        if (!legal) vm.expectRevert(IStakingManager.InvalidFundingAmount.selector);
+        liquidityPoolInstance.fundValidators(_fundings(pks, _filled(1, amount)));
+    }
+
+    function test_smRejectsWrongMsgValue() public {
+        (, bytes[] memory pks,) = _validators(1, 32);
+        vm.deal(address(liquidityPoolInstance), 100 ether);
+        vm.prank(address(liquidityPoolInstance));
+        vm.expectRevert(IStakingManager.IncorrectFundingValue.selector);
+        stakingManagerInstance.fundValidators{value: 32 ether}(_fundings(pks, _filled(1, 31 ether)));
+    }
+
+    function test_smMaxValidatorSizeIs2048Eth() public view {
+        assertEq(stakingManagerInstance.MAX_VALIDATOR_SIZE_WEI(), 2048 ether);
+    }
+
+    //--------------------------------------------------------------------------------------
+    // Upgrade transition
+    //--------------------------------------------------------------------------------------
+
+    /// A task stored under the old hash (reportHash, ids) can't be reached with the new hash.
+    function test_preUpgradeTaskIsUnreachable() public {
+        (uint256[] memory ids, bytes[] memory pks,) = _validators(1, 40);
+        uint256[] memory amounts = _filled(1, 31 ether);
+        _fundLp(100 ether);
+        bytes32 reportHash = _publishAndExecute(_emptyOracleReport());
+
+        bytes32 oldTaskHash = keccak256(abi.encode(reportHash, ids));
+        bytes32 slot = keccak256(abi.encode(oldTaskHash, uint256(211)));
+        vm.store(address(etherFiAdminInstance), slot, bytes32(uint256(1) << 8)); // exists = true
+        (bool completed, bool exists) = etherFiAdminInstance.validatorApprovalTaskStatus(oldTaskHash);
+        assertTrue(exists && !completed);
+
+        vm.prank(alice);
+        vm.expectRevert(EtherFiAdmin.TaskDoesNotExist.selector);
+        etherFiAdminInstance.executeValidatorApprovalTask(reportHash, ids, amounts, pks);
+        vm.prank(alice);
+        vm.expectRevert(EtherFiAdmin.TaskDoesNotExist.selector);
+        etherFiAdminInstance.invalidateValidatorApprovalTask(reportHash, ids, amounts);
+    }
+
+    /// The cap is 0 right after the upgrade: empty reports pass, any funding fails the report.
+    function test_capZeroAfterUpgradeBlocksFundingButNotEmptyReports() public {
+        vm.prank(alice);
+        etherFiAdminInstance.updateMaxValidatorFundingAmountPerDay(0);
+        _publishAndExecute(_emptyOracleReport());
+
+        (uint256[] memory ids,,) = _validators(1, 41);
+        IEtherFiOracle.OracleReport memory report = _fundingReport(ids, _filled(1, 1 ether));
+        _publish(report);
+        vm.expectRevert(
+            abi.encodeWithSelector(EtherFiAdmin.ReportValidationFailed.selector, "EtherFiAdmin: validator funding exceeds max per day")
+        );
+        etherFiAdminInstance.executeTasks(report);
+    }
+}
