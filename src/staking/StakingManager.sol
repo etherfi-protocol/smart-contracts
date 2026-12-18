@@ -48,6 +48,7 @@ contract StakingManager is
     //---------------------------------------------------------------------------
     uint256 public constant INITIAL_DEPOSIT_AMOUNT = 1 ether;
     uint256 public constant MAX_VALIDATOR_SIZE_WEI = 2048 ether;
+    uint256 public constant MIN_FUNDING_AMOUNT = 1 ether;
     uint256 public constant VALIDATOR_PUBKEY_LENGTH = 48;
 
     //-------------------------------------------------------------------------
@@ -184,14 +185,16 @@ contract StakingManager is
     /**
      * @notice Deposits ETH to linked validators: the leg after the 1 ETH deposit, and any top-up after that
      * @param fundings The pubkey and amount for each deposit
-     * @dev The oracle decides which validators to fund and how much; it is expected to have checked
-     *      the validator's withdrawal credentials on the beacon chain and not to fund a key that a
-     *      malicious operator front-ran. This function guarantees the ETH goes to our own
-     *      credentials: the pubkey must be linked to an EtherFiNode, and the credentials are derived
-     *      here from that node.
-     *      The beacon chain checks a deposit signature only when the deposit creates a validator.
-     *      Every pubkey here already has a processed or queued 1 ETH deposit ahead of it, so each
-     *      deposit adds to an existing validator; a zeroed signature is used and the root is computed here.
+     * @dev This function guarantees the deposit names our own credentials: the pubkey must be
+     *      linked to an EtherFiNode, and the credentials are derived here from that node. It cannot
+     *      see the beacon chain, so two checks rest with the off-chain callers:
+     *      - The beacon chain keeps the credentials of a pubkey's first processed deposit. Fund a
+     *        pubkey only if the beacon chain (registry or first pending deposit) shows exactly these
+     *        credentials, so a key front-run with other credentials is never funded.
+     *      - Deposits carry a zeroed signature. The beacon chain checks a signature only when the
+     *        deposit creates the validator, and drops an invalid one with its ETH. Fund a pubkey only
+     *        if it is already in the beacon validator registry with our credentials, or if the
+     *        caller has verified the signature of the 1 ETH deposit queued ahead of this one.
      */
     function fundValidators(ValidatorFunding[] calldata fundings) external payable {
         if (msg.sender != liquidityPool) revert InvalidCaller();
@@ -200,7 +203,7 @@ contract StakingManager is
         uint256 total = 0;
         for (uint256 i = 0; i < fundings.length; i++) {
             uint256 amount = fundings[i].amount;
-            if (amount < 1 ether || amount > MAX_VALIDATOR_SIZE_WEI || amount % 1 gwei != 0) revert InvalidFundingAmount();
+            if (amount < MIN_FUNDING_AMOUNT || amount > MAX_VALIDATOR_SIZE_WEI || amount % 1 gwei != 0) revert InvalidFundingAmount();
             total += amount;
 
             bytes32 pubkeyHash = calculateValidatorPubkeyHash(fundings[i].publicKey);
@@ -209,6 +212,7 @@ contract StakingManager is
             depositContractEth2.deposit{value: amount}(fundings[i].publicKey, withdrawalCredentials, signature, depositDataRoot);
 
             emit validatorConfirmed(pubkeyHash, liquidityPool, liquidityPool, fundings[i].publicKey);
+            emit ValidatorFunded(pubkeyHash, amount);
         }
 
         if (total != msg.value) revert IncorrectFundingValue();

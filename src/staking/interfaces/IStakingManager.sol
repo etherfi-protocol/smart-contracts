@@ -27,6 +27,7 @@ interface IStakingManager {
 
     function INITIAL_DEPOSIT_AMOUNT() external view returns (uint256);
     function MAX_VALIDATOR_SIZE_WEI() external view returns (uint256);
+    function MIN_FUNDING_AMOUNT() external view returns (uint256);
 
     // deposit flow
     function registerBeaconValidators(DepositData[] calldata depositData, uint256[] calldata bidIds, address etherFiNode) external;
@@ -85,6 +86,7 @@ interface IStakingManager {
 
     event validatorCreated(bytes32 indexed pubkeyHash, address indexed etherFiNode, bytes pubkey);
     event validatorConfirmed(bytes32 indexed pubkeyHash, address indexed bnftRecipient, address indexed tnftRecipient, bytes pubkey);
+    event ValidatorFunded(bytes32 indexed pubkeyHash, uint256 amount);
     event linkLegacyValidatorId(bytes32 indexed pubkeyHash, uint256 indexed legacyId);
     event EtherFiNodeDeployed(address indexed etheFiNode);
 
