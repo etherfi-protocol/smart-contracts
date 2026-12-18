@@ -73,6 +73,7 @@ contract UpgradeStorageIntegrityTest is Test, SecurityUpgradesConstants {
         uint128 totalIn;
         uint128 totalOut;
         uint128 locked;
+        bytes32 deprecatedValidatorSizeWei; // raw slot 225, formerly validatorSizeWei
         bool paused;
         bool restake;
     }
@@ -100,6 +101,7 @@ contract UpgradeStorageIntegrityTest is Test, SecurityUpgradesConstants {
         // DEPRECATED_ethAmountLockedForWithdrawal()). Slot 220, upper 16 bytes.
         bytes32 raw = vm.load(address(lp), bytes32(uint256(220)));
         s.locked = uint128(uint256(raw) >> 8);
+        s.deprecatedValidatorSizeWei = vm.load(address(lp), bytes32(uint256(225)));
         s.paused = lp.paused();
     }
 
@@ -121,6 +123,7 @@ contract UpgradeStorageIntegrityTest is Test, SecurityUpgradesConstants {
         assertEq(a.totalIn,        b.totalIn,        "totalValueInLp");
         assertEq(a.totalOut,       b.totalOut,       "totalValueOutOfLp");
         assertEq(a.locked,         b.locked,         "DEPRECATED_ethAmountLockedForWithdrawal");
+        assertEq(a.deprecatedValidatorSizeWei, b.deprecatedValidatorSizeWei, "__deprecated_validatorSizeWei (slot 225)");
         assertEq(a.paused,         b.paused,         "paused");
         assertEq(a.restake,        b.restake,        "restakeBnftDeposits");
     }
@@ -510,6 +513,7 @@ contract UpgradeStorageIntegrityTest is Test, SecurityUpgradesConstants {
 
     function test_extStorage_EtherFiAdmin() public {
         uint32 preSlot = EtherFiAdmin(ETHERFI_ADMIN).lastHandledReportRefSlot();
+        bytes32 preDeprecatedCount = vm.load(ETHERFI_ADMIN, bytes32(uint256(215)));
         address newImpl = address(new EtherFiAdmin(
             IEtherFiAdmin.ConstructorAddresses({
                 etherFiOracle: ETHERFI_ORACLE,
@@ -525,13 +529,14 @@ contract UpgradeStorageIntegrityTest is Test, SecurityUpgradesConstants {
             ADMIN_MAX_VALIDATOR_TASK_BATCH_SIZE,
             ADMIN_STALE_ORACLE_REPORT_BLOCK_WINDOW,
             ADMIN_MAX_FINALIZED_WITHDRAWAL_AMOUNT_PER_DAY,
-            // The ceiling is now in wei; the security-upgrades constant is the old validator count.
-            1_000_000 ether,
+            ADMIN_MAX_ACCEPTABLE_VALIDATOR_FUNDING_PER_DAY,
             ADMIN_MAX_REQUESTS_TO_FINALIZE_PER_REPORT
         ));
         _checkLayout("EtherFiAdmin", ETHERFI_ADMIN, newImpl);
         // Storage-backed getter resolved through the new impl must be unchanged.
         assertEq(EtherFiAdmin(ETHERFI_ADMIN).lastHandledReportRefSlot(), preSlot, "EFAdmin.lastHandledReportRefSlot shifted");
+        assertEq(vm.load(ETHERFI_ADMIN, bytes32(uint256(215))), preDeprecatedCount, "__deprecated_maxNumValidatorsToApprovePerDay");
+        assertEq(EtherFiAdmin(ETHERFI_ADMIN).maxValidatorFundingAmountPerDay(), 0, "new cap slot starts at 0");
         assertEq(EtherFiAdmin(ETHERFI_ADMIN).getImplementation(), newImpl, "EtherFiAdmin impl mismatch");
     }
 
