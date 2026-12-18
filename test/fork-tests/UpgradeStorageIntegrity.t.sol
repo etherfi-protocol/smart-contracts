@@ -525,7 +525,8 @@ contract UpgradeStorageIntegrityTest is Test, SecurityUpgradesConstants {
             ADMIN_MAX_VALIDATOR_TASK_BATCH_SIZE,
             ADMIN_STALE_ORACLE_REPORT_BLOCK_WINDOW,
             ADMIN_MAX_FINALIZED_WITHDRAWAL_AMOUNT_PER_DAY,
-            ADMIN_MAX_VALIDATORS_TO_APPROVE_PER_DAY,
+            // The ceiling is now in wei; the security-upgrades constant is the old validator count.
+            1_000_000 ether,
             ADMIN_MAX_REQUESTS_TO_FINALIZE_PER_REPORT
         ));
         _checkLayout("EtherFiAdmin", ETHERFI_ADMIN, newImpl);

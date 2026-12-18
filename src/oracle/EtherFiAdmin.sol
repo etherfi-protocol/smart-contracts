@@ -153,6 +153,8 @@ contract EtherFiAdmin is Initializable, DeprecatedOZOwnable, UUPSUpgradeable, Ro
         if (_staleOracleReportBlockWindow == 0) revert InvalidStaleOracleReportBlockWindow();
         if (_maxAcceptableFinalizedWithdrawalAmountPerDay == 0) revert InvalidMaxAcceptableFinalizedWithdrawalAmount();
         if (_maxNumberOfRequestsToFinalizePerReport == 0) revert InvalidMaxNumberOfRequestsToFinalizePerReport();
+        // 0 disables funding. Anything else below 1 ETH is a validator count passed as wei.
+        if (_maxAcceptableValidatorFundingAmountPerDay != 0 && _maxAcceptableValidatorFundingAmountPerDay < 1 ether) revert InvalidMaxValidatorFundingAmountPerDay();
 
         etherFiOracle = IEtherFiOracle(_constructorAddresses.etherFiOracle);
         stakingManager = IStakingManager(_constructorAddresses.stakingManager);

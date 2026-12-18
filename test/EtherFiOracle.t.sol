@@ -1112,6 +1112,17 @@ contract EtherFiOracleTest is TestSetup {
         assertEq(zeroAllowed.maxAcceptableValidatorFundingAmountPerDay(), 0);
     }
 
+    /// A ceiling below 1 ETH is a validator count passed where wei is expected (the old argument was 100).
+    function test_constructor_maxAcceptableValidatorFundingAmountPerDay_rejectsCountSizedValue() public {
+        IEtherFiAdmin.ConstructorAddresses memory addrs = _defaultEtherFiAdminCtorAddrs();
+        vm.expectRevert(EtherFiAdmin.InvalidMaxValidatorFundingAmountPerDay.selector);
+        new EtherFiAdmin(addrs, 500, 1_000, 7200, 100_000 ether, 100, 1000);
+        vm.expectRevert(EtherFiAdmin.InvalidMaxValidatorFundingAmountPerDay.selector);
+        new EtherFiAdmin(addrs, 500, 1_000, 7200, 100_000 ether, 1 ether - 1, 1000);
+        EtherFiAdmin oneEth = new EtherFiAdmin(addrs, 500, 1_000, 7200, 100_000 ether, 1 ether, 1000);
+        assertEq(oneEth.maxAcceptableValidatorFundingAmountPerDay(), 1 ether);
+    }
+
     function test_executeValidatorApprovalTask() public {
         // RoleRegistry is already initialized and alice already has the role in setUpTests
 
