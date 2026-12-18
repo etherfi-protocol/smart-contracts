@@ -406,6 +406,7 @@ contract LiquidityPool is Initializable, DeprecatedOZOwnable, UUPSUpgradeable, R
         for (uint256 i = 0; i < _fundings.length; i++) {
             total += _fundings[i].amount;
         }
+        if (total > totalValueInLp) revert InsufficientLiquidity();
         stakingManager.fundValidators{value: total}(_fundings);
 
         _accountForEthSentOut(total);
