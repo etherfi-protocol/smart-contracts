@@ -56,6 +56,10 @@ contract EtherFiAdmin is Initializable, DeprecatedOZOwnable, UUPSUpgradeable, Ro
 
     uint256 public maxValidatorFundingAmountPerDay;
 
+    // Bounds on the constructor's funding ceiling: one StakingManager.MAX_VALIDATOR_SIZE_WEI deposit, and 1M ETH.
+    uint256 internal constant MIN_ACCEPTABLE_VALIDATOR_FUNDING_PER_DAY = 2048 ether;
+    uint256 internal constant MAX_ACCEPTABLE_VALIDATOR_FUNDING_PER_DAY = 1_000_000 ether;
+
     //--------------------------------------------------------------------------------------
     //---------------------------------  IMMUTABLES  --------------------------------------
     //--------------------------------------------------------------------------------------
@@ -153,8 +157,8 @@ contract EtherFiAdmin is Initializable, DeprecatedOZOwnable, UUPSUpgradeable, Ro
         if (_staleOracleReportBlockWindow == 0) revert InvalidStaleOracleReportBlockWindow();
         if (_maxAcceptableFinalizedWithdrawalAmountPerDay == 0) revert InvalidMaxAcceptableFinalizedWithdrawalAmount();
         if (_maxNumberOfRequestsToFinalizePerReport == 0) revert InvalidMaxNumberOfRequestsToFinalizePerReport();
-        // 0 disables funding. Anything else below 1 ETH is a validator count passed as wei.
-        if (_maxAcceptableValidatorFundingAmountPerDay != 0 && _maxAcceptableValidatorFundingAmountPerDay < 1 ether) revert InvalidMaxValidatorFundingAmountPerDay();
+        // Below one max-size deposit, or above ~40% of TVL, the value is in the wrong unit (e.g. a validator count).
+        if (_maxAcceptableValidatorFundingAmountPerDay < MIN_ACCEPTABLE_VALIDATOR_FUNDING_PER_DAY || _maxAcceptableValidatorFundingAmountPerDay > MAX_ACCEPTABLE_VALIDATOR_FUNDING_PER_DAY) revert InvalidMaxValidatorFundingAmountPerDay();
 
         etherFiOracle = IEtherFiOracle(_constructorAddresses.etherFiOracle);
         stakingManager = IStakingManager(_constructorAddresses.stakingManager);
@@ -545,14 +549,17 @@ contract EtherFiAdmin is Initializable, DeprecatedOZOwnable, UUPSUpgradeable, Ro
      */
     function _validateValidatorApprovals(IEtherFiOracle.OracleReport calldata _report, uint256 elapsedTime) internal view returns (bool, string memory) {
         if (_report.validatorFundingAmounts.length != _report.validatorsToApprove.length) return (false, "EtherFiAdmin: validator funding amounts length mismatch");
+        uint256 minAmount = stakingManager.MIN_FUNDING_AMOUNT();
         uint256 maxAmount = stakingManager.MAX_VALIDATOR_SIZE_WEI();
         uint256 totalFunding = 0;
         for (uint256 i = 0; i < _report.validatorFundingAmounts.length; i++) {
             // Legacy ids are small counters; a pubkey hash id has high bits set (as in EtherFiNodesManager.etherfiNodeAddress).
             if (_report.validatorsToApprove[i] >> 128 == 0) return (false, "EtherFiAdmin: validator id is not a pubkey hash");
+            // Strictly ascending ids: no validator appears twice in a report or across its task batches.
+            if (i > 0 && _report.validatorsToApprove[i] <= _report.validatorsToApprove[i - 1]) return (false, "EtherFiAdmin: validator ids not strictly ascending");
             uint256 amount = _report.validatorFundingAmounts[i];
             // Same bounds StakingManager.fundValidators enforces, so a task is never created that cannot execute.
-            if (amount < 1 ether || amount > maxAmount || amount % 1 gwei != 0) return (false, "EtherFiAdmin: invalid validator funding amount");
+            if (amount < minAmount || amount > maxAmount || amount % 1 gwei != 0) return (false, "EtherFiAdmin: invalid validator funding amount");
             totalFunding += amount;
         }
         if (totalFunding.mulDiv(1 days, elapsedTime) > maxValidatorFundingAmountPerDay) return (false, "EtherFiAdmin: validator funding exceeds max per day");
