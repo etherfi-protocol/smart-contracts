@@ -282,7 +282,7 @@ contract ValidatorFlowsIntegrationTest is TestSetup, Deployed {
         bytes[] memory pubkeys = new bytes[](1);
         uint256[] memory ids = new uint256[](1);
         pubkeys[0] = depositData.publicKey;
-        ids[0] = bidId;
+        ids[0] = uint256(managerInstance.calculateValidatorPubkeyHash(depositData.publicKey));
         report.validatorsToApprove = ids;
         report.validatorFundingAmounts = new uint256[](1);
         report.validatorFundingAmounts[0] = 31 ether;

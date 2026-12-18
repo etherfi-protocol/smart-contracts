@@ -281,7 +281,7 @@ contract PodLessValidatorFlowsIntegrationTest is TestSetup, Deployed {
 
         uint256 outStart = liquidityPoolInstance.totalValueOutOfLp();
         _runCreationLeg(spawner, etherFiNode, bidId, depositData);
-        _runOracleFundingLeg(etherFiNode, bidId, depositData);
+        _runOracleFundingLeg(etherFiNode, depositData);
 
         // Credentials never moved off the target the deposits were built against.
         assertEq(
@@ -340,11 +340,11 @@ contract PodLessValidatorFlowsIntegrationTest is TestSetup, Deployed {
     /// @dev The remaining-ETH leg: real oracle report, then EtherFiAdmin builds the top-up itself.
     function _runOracleFundingLeg(
         address etherFiNode,
-        uint256 bidId,
         IStakingManager.DepositData memory depositData
     ) internal {
         _warpToReportableSlot();
-        IEtherFiOracle.OracleReport memory report = _buildReport(_toArrayU256(bidId));
+        IEtherFiOracle.OracleReport memory report =
+            _buildReport(_toArrayU256(uint256(managerInstance.calculateValidatorPubkeyHash(depositData.publicKey))));
         bytes32 reportHash = _reachConsensus(report);
         _warpPastReportWait();
 

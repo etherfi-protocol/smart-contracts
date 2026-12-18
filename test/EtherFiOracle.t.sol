@@ -1123,7 +1123,7 @@ contract EtherFiOracleTest is TestSetup {
         IEtherFiOracle.OracleReport memory report = _emptyOracleReport();
         _initReportBlockStamp(report);
         report.validatorsToApprove = new uint256[](1);
-        report.validatorsToApprove[0] = 1;
+        report.validatorsToApprove[0] = _pubkeyHashId(1);
         report.validatorFundingAmounts = new uint256[](1);
         report.validatorFundingAmounts[0] = 31 ether;
 
@@ -1143,7 +1143,7 @@ contract EtherFiOracleTest is TestSetup {
         assertEq(completed, false);
 
         // Execute the validator approval task
-        // A zeroed pubkey is not linked to validator 1's node, so execution may revert in
+        // A zeroed pubkey does not hash to the task's id, so execution may revert in
         // EtherFiAdmin._fundValidators; the task bookkeeping is what this test covers.
         bytes[] memory pubKeys = new bytes[](1);
         pubKeys[0] = new bytes(48);
@@ -1216,7 +1216,7 @@ contract EtherFiOracleTest is TestSetup {
         IEtherFiOracle.OracleReport memory report = _emptyOracleReport();
         _initReportBlockStamp(report);
         report.validatorsToApprove = new uint256[](1);
-        report.validatorsToApprove[0] = 1;
+        report.validatorsToApprove[0] = _pubkeyHashId(1);
         report.validatorFundingAmounts = new uint256[](1);
         report.validatorFundingAmounts[0] = 31 ether;
 
@@ -1260,7 +1260,7 @@ contract EtherFiOracleTest is TestSetup {
         IEtherFiOracle.OracleReport memory report = _emptyOracleReport();
         _initReportBlockStamp(report);
         report.validatorsToApprove = new uint256[](1);
-        report.validatorsToApprove[0] = 1;
+        report.validatorsToApprove[0] = _pubkeyHashId(1);
         report.validatorFundingAmounts = new uint256[](1);
         report.validatorFundingAmounts[0] = 31 ether;
 
@@ -1527,7 +1527,7 @@ contract EtherFiOracleTest is TestSetup {
         report.validatorsToApprove = new uint256[](400);
         report.validatorFundingAmounts = new uint256[](400); // 400 * 32 ETH > 200 * 32 ETH/day cap
         for (uint256 i = 0; i < 400; i++) {
-            report.validatorsToApprove[i] = i + 1;
+            report.validatorsToApprove[i] = _pubkeyHashId(i + 1);
             report.validatorFundingAmounts[i] = 32 ether;
         }
 
@@ -1793,7 +1793,7 @@ contract EtherFiOracleTest is TestSetup {
         report.validatorsToApprove = new uint256[](400);
         report.validatorFundingAmounts = new uint256[](400); // 400 * 32 ETH > 200 * 32 ETH/day cap
         for (uint256 i = 0; i < 400; i++) {
-            report.validatorsToApprove[i] = i + 1;
+            report.validatorsToApprove[i] = _pubkeyHashId(i + 1);
             report.validatorFundingAmounts[i] = 32 ether;
         }
         _moveClock(1 days / 12);
@@ -2738,5 +2738,87 @@ contract EtherFiOracleTest is TestSetup {
         vm.prank(chad);
         vm.expectRevert(RoleRegistry.OnlyOperatingMultisig.selector);
         etherFiOracleInstance.unpublishReport(reportAtPeriod4, members);
+    }
+
+    /// A validator id as the oracle reports it: the validator's pubkey hash, which has high bits set.
+    function _pubkeyHashId(uint256 seed) internal pure returns (uint256) {
+        return uint256(keccak256(abi.encode("validator", seed)));
+    }
+
+    function _oneValidatorReport(uint256 id, uint256 amount) internal view returns (IEtherFiOracle.OracleReport memory report) {
+        report = _emptyOracleReport();
+        report.validatorsToApprove = new uint256[](1);
+        report.validatorsToApprove[0] = id;
+        report.validatorFundingAmounts = new uint256[](1);
+        report.validatorFundingAmounts[0] = amount;
+    }
+
+    function _assertReportRejected(IEtherFiOracle.OracleReport memory report, string memory reason) internal {
+        _moveClock(1 days / 12);
+        _submitForConsensus(report);
+        assertEq(etherFiAdminInstance.canExecuteTasks(report), false);
+        vm.expectRevert(abi.encodeWithSelector(EtherFiAdmin.ReportValidationFailed.selector, reason));
+        etherFiAdminInstance.executeTasks(report);
+    }
+
+    function test_canExecuteTasks_falseWhenValidatorIdIsLegacy() public {
+        _assertReportRejected(_oneValidatorReport(120199, 31 ether), "EtherFiAdmin: validator id is not a pubkey hash");
+    }
+
+    function test_canExecuteTasks_falseWhenFundingBelowOneEth() public {
+        _assertReportRejected(_oneValidatorReport(_pubkeyHashId(1), 1 ether - 1 gwei), "EtherFiAdmin: invalid validator funding amount");
+    }
+
+    function test_canExecuteTasks_falseWhenFundingAboveMaxValidatorSize() public {
+        _assertReportRejected(_oneValidatorReport(_pubkeyHashId(1), 2048 ether + 1 gwei), "EtherFiAdmin: invalid validator funding amount");
+    }
+
+    function test_canExecuteTasks_falseWhenFundingNotWholeGwei() public {
+        _assertReportRejected(_oneValidatorReport(_pubkeyHashId(1), 31 ether + 1), "EtherFiAdmin: invalid validator funding amount");
+    }
+
+    function test_canExecuteTasks_trueAtFundingBounds() public {
+        IEtherFiOracle.OracleReport memory report = _emptyOracleReport();
+        report.validatorsToApprove = new uint256[](2);
+        report.validatorFundingAmounts = new uint256[](2);
+        report.validatorsToApprove[0] = _pubkeyHashId(1);
+        report.validatorsToApprove[1] = _pubkeyHashId(2);
+        report.validatorFundingAmounts[0] = 1 ether;
+        report.validatorFundingAmounts[1] = 2048 ether;
+        _moveClock(1 days / 12);
+        _submitForConsensus(report);
+        assertEq(etherFiAdminInstance.canExecuteTasks(report), true);
+    }
+
+    function test_executeValidatorApprovalTask_rejectsPubkeyThatDoesNotHashToId() public {
+        vm.prank(owner);
+        etherFiOracleInstance.manageCommitteeMember(bob, false, 1);
+        _moveClock(1024 + 2 * slotsPerEpoch);
+
+        IEtherFiOracle.OracleReport memory report = _oneValidatorReport(_pubkeyHashId(1), 31 ether);
+        _initReportBlockStamp(report);
+        vm.prank(alice);
+        etherFiOracleInstance.submitReport(report);
+        _moveClock(int256(uint256(etherFiAdminInstance.postReportWaitTimeInSlots()) + 1));
+        vm.prank(alice);
+        etherFiAdminInstance.executeTasks(report);
+
+        bytes32 reportHash = etherFiOracleInstance.generateReportHash(report);
+        bytes[] memory pubKeys = new bytes[](1);
+        pubKeys[0] = new bytes(48);
+        vm.prank(alice);
+        vm.expectRevert(EtherFiAdmin.PubkeyDoesNotMatchValidatorId.selector);
+        etherFiAdminInstance.executeValidatorApprovalTask(reportHash, report.validatorsToApprove, report.validatorFundingAmounts, pubKeys);
+    }
+
+    function test_updateMaxValidatorFundingAmountPerDay_revertsAboveAcceptable() public {
+        uint256 ceiling = etherFiAdminInstance.maxAcceptableValidatorFundingAmountPerDay();
+        vm.prank(alice);
+        vm.expectRevert(EtherFiAdmin.InvalidMaxValidatorFundingAmountPerDay.selector);
+        etherFiAdminInstance.updateMaxValidatorFundingAmountPerDay(ceiling + 1);
+
+        vm.prank(alice);
+        etherFiAdminInstance.updateMaxValidatorFundingAmountPerDay(ceiling);
+        assertEq(etherFiAdminInstance.maxValidatorFundingAmountPerDay(), ceiling);
     }
 }

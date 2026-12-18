@@ -154,9 +154,40 @@ contract OraclePodlessFundingTest is PreludeTest {
         _createPodLessValidatorPhase1();
         bytes[] memory otherNodesPubkey = toArray_bytes(valPubkey);
 
-        vm.expectRevert(EtherFiAdmin.PubkeyNotLinkedToValidatorNode.selector);
+        vm.expectRevert(EtherFiAdmin.PubkeyDoesNotMatchValidatorId.selector);
         vm.prank(admin);
         EtherFiAdmin(proxy).executeValidatorApprovalTask(reportHash, ids, amounts, otherNodesPubkey);
+        vm.clearMockedCalls();
+    }
+    /// @dev A second validator on an existing node, created like phase 1.
+    function _secondValidatorOn(address node) internal returns (bytes memory pubkey) {
+        bytes memory creds = abi.encodePacked(bytes1(0x02), bytes11(0x0), node);
+        address nodeOperator = vm.addr(0x123456);
+        vm.deal(nodeOperator, 1 ether);
+        vm.prank(nodeOperator);
+        uint256 bidId = auctionManager.createBid{value: 0.1 ether}(1, 0.1 ether)[0];
+        pubkey = vm.randomBytes(48);
+        bytes memory sig = vm.randomBytes(96);
+        IStakingManager.DepositData memory d = IStakingManager.DepositData({
+            publicKey: pubkey,
+            signature: sig,
+            depositDataRoot: depositDataRootGenerator.generateDepositDataRoot(pubkey, sig, creds, 1 ether),
+            ipfsHashForEncryptedValidatorKey: "test_ipfs_hash"
+        });
+        vm.prank(admin);
+        liquidityPool.batchRegister(toArray(d), toArray_u256(bidId), node);
+        vm.prank(admin);
+        liquidityPool.batchCreateBeaconValidators(toArray(d), toArray_u256(bidId), node);
+    }
+
+    function test_oracleApprovalPath_rejectsAnotherPubkeyOnTheSameNode() public {
+        (address proxy,, uint256[] memory ids, uint256[] memory amounts, bytes32 reportHash) = _singleTask(31 ether);
+        // linked to the approved validator's node, but not the validator the report approved
+        bytes[] memory sameNodePubkey = toArray_bytes(_secondValidatorOn(podLessNode));
+
+        vm.expectRevert(EtherFiAdmin.PubkeyDoesNotMatchValidatorId.selector);
+        vm.prank(admin);
+        EtherFiAdmin(proxy).executeValidatorApprovalTask(reportHash, ids, amounts, sameNodePubkey);
         vm.clearMockedCalls();
     }
 }

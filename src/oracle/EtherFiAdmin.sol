@@ -109,7 +109,7 @@ contract EtherFiAdmin is Initializable, DeprecatedOZOwnable, UUPSUpgradeable, Ro
     error InvalidMaxNumberOfRequestsToFinalizePerReport();
     error InvalidMaxFinalizedWithdrawalAmountPerDay();
     error InvalidMaxValidatorFundingAmountPerDay();
-    error PubkeyNotLinkedToValidatorNode();
+    error PubkeyDoesNotMatchValidatorId();
     error InvalidAcceptableRebaseApr();
     error InvalidMaxNegativeRebaseBps();
     error InvalidValidatorTaskBatchSize();
@@ -353,12 +353,11 @@ contract EtherFiAdmin is Initializable, DeprecatedOZOwnable, UUPSUpgradeable, Ro
     //--------------------------------------------------------------------------------------
     /**
      * @notice Funds the validators of a completed approval task
-     * @param _validatorIds The validator ids from the report
+     * @param _validatorIds The validator ids from the report: each is the validator's pubkey hash
      * @param _amounts The wei to deposit to each validator
      * @param _pubKeys The public keys of the validators
      * @dev The report commits to ids and amounts; the executor supplies the pubkeys. Each pubkey
-     *      must be linked to the same node as its id, so the executor cannot redirect a task's ETH
-     *      to a validator on another node.
+     *      must hash to its id, so the executor can only fund the validators the report names.
      */
     function _fundValidators(uint256[] calldata _validatorIds, uint256[] calldata _amounts, bytes[] calldata _pubKeys) internal {
         if (_validatorIds.length == 0 || _validatorIds.length != _amounts.length || _validatorIds.length != _pubKeys.length) revert InvalidArrayLengths();
@@ -366,8 +365,7 @@ contract EtherFiAdmin is Initializable, DeprecatedOZOwnable, UUPSUpgradeable, Ro
         IStakingManager.ValidatorFunding[] memory fundings = new IStakingManager.ValidatorFunding[](_validatorIds.length);
         for (uint256 i = 0; i < _validatorIds.length; i++) {
             bytes32 pubkeyHash = etherFiNodesManager.calculateValidatorPubkeyHash(_pubKeys[i]);
-            address node = address(etherFiNodesManager.etherFiNodeFromPubkeyHash(pubkeyHash));
-            if (node == address(0) || node != etherFiNodesManager.etherfiNodeAddress(_validatorIds[i])) revert PubkeyNotLinkedToValidatorNode();
+            if (uint256(pubkeyHash) != _validatorIds[i]) revert PubkeyDoesNotMatchValidatorId();
             fundings[i] = IStakingManager.ValidatorFunding({publicKey: _pubKeys[i], amount: _amounts[i]});
         }
 
@@ -545,9 +543,15 @@ contract EtherFiAdmin is Initializable, DeprecatedOZOwnable, UUPSUpgradeable, Ro
      */
     function _validateValidatorApprovals(IEtherFiOracle.OracleReport calldata _report, uint256 elapsedTime) internal view returns (bool, string memory) {
         if (_report.validatorFundingAmounts.length != _report.validatorsToApprove.length) return (false, "EtherFiAdmin: validator funding amounts length mismatch");
+        uint256 maxAmount = stakingManager.MAX_VALIDATOR_SIZE_WEI();
         uint256 totalFunding = 0;
         for (uint256 i = 0; i < _report.validatorFundingAmounts.length; i++) {
-            totalFunding += _report.validatorFundingAmounts[i];
+            // Legacy ids are small counters; a pubkey hash id has high bits set (as in EtherFiNodesManager.etherfiNodeAddress).
+            if (_report.validatorsToApprove[i] >> 128 == 0) return (false, "EtherFiAdmin: validator id is not a pubkey hash");
+            uint256 amount = _report.validatorFundingAmounts[i];
+            // Same bounds StakingManager.fundValidators enforces, so a task is never created that cannot execute.
+            if (amount < 1 ether || amount > maxAmount || amount % 1 gwei != 0) return (false, "EtherFiAdmin: invalid validator funding amount");
+            totalFunding += amount;
         }
         if (totalFunding.mulDiv(1 days, elapsedTime) > maxValidatorFundingAmountPerDay) return (false, "EtherFiAdmin: validator funding exceeds max per day");
         return (true, "");
