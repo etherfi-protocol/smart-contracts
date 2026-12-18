@@ -12,17 +12,35 @@ interface IFundingNode {
     function pod() external view returns (address);
 }
 
+interface ILinker {
+    function linkPubkeyToNode(bytes calldata pubkey, address nodeAddress, uint256 legacyId) external;
+}
+
+contract HandlerNodeStub {
+    address public immutable pod;
+
+    constructor(address _pod) {
+        pod = _pod;
+    }
+
+    function getEigenPod() external view returns (address) {
+        return pod;
+    }
+}
+
 /// Drives the whole funding surface in random order: LP deposits, oracle reports with random
 /// ids and amounts (valid and invalid), task execution (honest and tampered), invalidation,
-/// the direct ORACLE_OPERATIONS_ROLE path, pause, cap and batch-size changes.
+/// linking new pubkeys, the direct ORACLE_OPERATIONS_ROLE path, pause, cap and batch-size changes.
 /// Every check that must hold is recorded as a ghost flag the invariant test reads.
 contract ValidatorFundingHandler is Test {
     bytes32 internal constant DEPOSIT_EVENT = keccak256("DepositEvent(bytes,bytes,bytes,bytes,bytes)");
+    bytes32 internal constant PAUSABLE_UNTIL_SLOT = 0x2c7e4bc092c2002f0baaf2f47367bc442b098266b43d189dafe4cb25f1e1fea2;
 
     EtherFiAdmin internal immutable admin;
     EtherFiOracle internal immutable oracle;
     LiquidityPool internal immutable lp;
-    IEtherFiNodesManager internal immutable nodesManager;
+    address internal immutable nodesManager;
+    address internal immutable stakingManager;
     address internal immutable depositContract;
     address internal immutable operator; // committee member, oracle ops, timelock, multisig, guardian
     uint32 internal immutable genesis;
@@ -30,6 +48,7 @@ contract ValidatorFundingHandler is Test {
     bytes[] internal linkedPks;
     bytes[] internal unlinkedPks;
     mapping(bytes32 => address) internal nodeOfPk;
+    uint256 internal nextLegacyId = 5_000_000;
 
     struct Task {
         bytes32 reportHash;
@@ -37,6 +56,7 @@ contract ValidatorFundingHandler is Test {
         uint256[] amounts;
         bytes[] pks;
         bool done;
+        bool invalidated;
     }
 
     Task[] internal tasks;
@@ -50,12 +70,14 @@ contract ValidatorFundingHandler is Test {
     // failure flags: any true breaks an invariant
     bool public pooledChangedByFunding;
     bool public inOutNotConserved;
+    bool public lpBalanceMismatch;
     bool public depositDeltaMismatch;
     bool public foreignDeposit;
     bool public doubleExecution;
     bool public capViolated;
     bool public validityMismatch;
     bool public taskAmountsDiffer;
+    bool public unexpectedFailure;
 
     // coverage counters
     uint256 public reportsAccepted;
@@ -64,33 +86,34 @@ contract ValidatorFundingHandler is Test {
     uint256 public tamperedRejected;
     uint256 public directFunded;
 
-    constructor(
-        EtherFiAdmin _admin,
-        EtherFiOracle _oracle,
-        LiquidityPool _lp,
-        IEtherFiNodesManager _nodesManager,
-        address _depositContract,
-        address _operator,
-        uint32 _genesis,
-        bytes[] memory _linked,
-        address[] memory _nodes,
-        bytes[] memory _unlinked
-    ) {
-        admin = _admin;
-        oracle = _oracle;
-        lp = _lp;
-        nodesManager = _nodesManager;
-        depositContract = _depositContract;
-        operator = _operator;
-        genesis = _genesis;
+    struct Deps {
+        EtherFiAdmin admin;
+        EtherFiOracle oracle;
+        LiquidityPool lp;
+        address nodesManager;
+        address stakingManager;
+        address depositContract;
+        address operator;
+        uint32 genesis;
+    }
+
+    constructor(Deps memory d, bytes[] memory _linked, address[] memory _nodes, bytes[] memory _unlinked) {
+        admin = d.admin;
+        oracle = d.oracle;
+        lp = d.lp;
+        nodesManager = d.nodesManager;
+        stakingManager = d.stakingManager;
+        depositContract = d.depositContract;
+        operator = d.operator;
+        genesis = d.genesis;
         for (uint256 i = 0; i < _linked.length; i++) {
             linkedPks.push(_linked[i]);
             nodeOfPk[keccak256(_linked[i])] = _nodes[i];
         }
         for (uint256 i = 0; i < _unlinked.length; i++) unlinkedPks.push(_unlinked[i]);
-        depositContractStart = _depositContract.balance;
+        depositContractStart = d.depositContract.balance;
         // validatorTaskBatchSize is internal: uint16 at slot 212, offset 0.
-        batchSize = uint256(vm.load(address(_admin), bytes32(uint256(212)))) & type(uint16).max;
+        batchSize = uint256(vm.load(address(d.admin), bytes32(uint256(212)))) & type(uint16).max;
     }
 
     //--------------------------------------------------------------------------------------
@@ -102,14 +125,16 @@ contract ValidatorFundingHandler is Test {
         address user = address(0xBEEF);
         vm.deal(user, amount);
         vm.prank(user);
-        try lp.deposit{value: amount}() {} catch {}
+        try lp.deposit{value: amount}() {} catch {
+            if (!_paused()) unexpectedFailure = true;
+        }
     }
 
     function publishReport(uint256 seed, uint8 n) external {
         n = uint8(bound(n, 0, 6));
         (uint256[] memory ids, uint256[] memory amounts, bytes[] memory pks) = _randomEntries(seed, n);
         IEtherFiOracle.OracleReport memory report = _report(ids, amounts);
-        if (!_publish(report)) return;
+        _publish(report);
 
         uint256 elapsed = uint256(report.refSlotTo - admin.lastHandledReportRefSlot()) * 12;
         bool modelOk = _modelValid(ids, amounts, elapsed, admin.maxValidatorFundingAmountPerDay());
@@ -122,7 +147,7 @@ contract ValidatorFundingHandler is Test {
             _recordTasks(reportHash, ids, amounts, pks);
         } catch {
             reportsRejected++;
-            if (modelOk && !_hasDuplicateBatch(ids, amounts)) validityMismatch = true;
+            if (modelOk) validityMismatch = true;
             address[] memory members = new address[](1);
             members[0] = operator;
             vm.prank(operator);
@@ -137,10 +162,10 @@ contract ValidatorFundingHandler is Test {
 
         uint256[] memory amounts = _copy(t.amounts);
         bytes[] memory pks = t.pks;
-        bool tampered = tamper % 4 == 0;
+        bool tampered = tamper % 8 == 0;
         if (tampered) {
-            uint256 k = tamper % amounts.length;
-            if (tamper % 8 == 0) {
+            uint256 k = (tamper >> 4) % amounts.length;
+            if ((tamper >> 3) % 2 == 0) {
                 amounts[k] = amounts[k] == 2048 ether ? 1 ether : amounts[k] + 1 gwei;
             } else {
                 pks = new bytes[](t.pks.length);
@@ -150,46 +175,82 @@ contract ValidatorFundingHandler is Test {
             }
         }
 
-        (bool ok, uint256 deposited) = _fundAndCheck(abi.encodeCall(admin.executeValidatorApprovalTask, (t.reportHash, t.ids, amounts, pks)), address(admin));
+        bool expectOk = !tampered && !t.done && !t.invalidated && !_paused() && _allLinked(t.pks)
+            && _sum(t.amounts) <= lp.totalValueInLp();
+        (bool ok, uint256 deposited) = _fundAndCheck(
+            abi.encodeCall(admin.executeValidatorApprovalTask, (t.reportHash, t.ids, amounts, pks)), address(admin)
+        );
+        if (ok != expectOk) {
+            if (ok) {
+                if (tampered) taskAmountsDiffer = true;
+                if (t.done) doubleExecution = true;
+            }
+            unexpectedFailure = true;
+        }
         if (!ok) {
             if (tampered) tamperedRejected++;
             return;
         }
-        if (tampered) taskAmountsDiffer = true;
         if (deposited != _sum(t.amounts)) taskAmountsDiffer = true;
         completions[taskHash]++;
-        if (completions[taskHash] > 1 || t.done) doubleExecution = true;
+        if (completions[taskHash] > 1) doubleExecution = true;
         t.done = true;
         tasksExecuted++;
     }
 
-    function invalidateTask(uint256 idx) external {
-        if (tasks.length == 0) return;
+    function invalidateTask(uint256 idx, uint256 seed) external {
+        if (tasks.length == 0 || seed % 8 != 0) return;
         Task storage t = tasks[idx % tasks.length];
         vm.prank(operator);
-        try admin.invalidateValidatorApprovalTask(t.reportHash, t.ids, t.amounts) {} catch {}
+        try admin.invalidateValidatorApprovalTask(t.reportHash, t.ids, t.amounts) {
+            if (t.done || t.invalidated) unexpectedFailure = true;
+            t.invalidated = true;
+        } catch {
+            if (!t.done && !t.invalidated) unexpectedFailure = true;
+        }
+    }
+
+    /// Links a pubkey that was never linked, so tasks naming it can run afterwards.
+    function linkPubkey(uint256 seed, bool withPod) external {
+        bytes memory pk = unlinkedPks[seed % unlinkedPks.length];
+        if (nodeOfPk[keccak256(pk)] != address(0)) return;
+        address node = address(new HandlerNodeStub(withPod ? address(uint160(uint256(keccak256(abi.encode(seed))))) : address(0)));
+        vm.prank(stakingManager);
+        ILinker(nodesManager).linkPubkeyToNode(pk, node, nextLegacyId++);
+        nodeOfPk[keccak256(pk)] = node;
+        linkedPks.push(pk);
     }
 
     function directFund(uint256 seed, uint8 n) external {
         n = uint8(bound(n, 1, 4));
         IStakingManager.ValidatorFunding[] memory f = new IStakingManager.ValidatorFunding[](n);
+        bytes[] memory pks = new bytes[](n);
+        uint256 total;
+        bool legal = true;
         for (uint256 i = 0; i < n; i++) {
             uint256 s = uint256(keccak256(abi.encode(seed, i)));
-            f[i].publicKey = s % 5 == 0 ? unlinkedPks[s % unlinkedPks.length] : linkedPks[s % linkedPks.length];
+            pks[i] = s % 5 == 0 ? unlinkedPks[s % unlinkedPks.length] : linkedPks[s % linkedPks.length];
+            f[i].publicKey = pks[i];
             f[i].amount = _amount(s);
+            total += f[i].amount;
+            if (f[i].amount < 1 ether || f[i].amount > 2048 ether || f[i].amount % 1 gwei != 0) legal = false;
         }
+        bool expectOk = legal && !_paused() && _allLinked(pks) && total <= lp.totalValueInLp();
         (bool ok,) = _fundAndCheck(abi.encodeCall(lp.fundValidators, (f)), address(lp));
+        if (ok != expectOk) unexpectedFailure = true;
         if (ok) directFunded++;
     }
 
+    /// Pauses for the minimum duration by writing pausedUntil, as a guardian pause would.
+    /// The pauser cooldown counts from timestamp 0 here, so the real pauseUntil can't be used early.
     function togglePause(bool pause) external {
         if (pause) {
-            vm.warp(block.timestamp + 40 days);
-            vm.prank(operator);
-            try lp.pauseUntil() {} catch {}
+            if (_paused()) return;
+            vm.store(address(lp), PAUSABLE_UNTIL_SLOT, bytes32(block.timestamp + 8 hours));
         } else {
+            if (!_paused()) return;
             vm.prank(operator);
-            try lp.unpauseUntil() {} catch {}
+            lp.unpauseUntil();
         }
     }
 
@@ -212,11 +273,14 @@ contract ValidatorFundingHandler is Test {
     // Internals
     //--------------------------------------------------------------------------------------
 
-    /// Calls a funding entry point as the operator and checks conservation, the deposit-contract
-    /// delta and the credentials of every deposit. Returns whether it succeeded and how much moved.
+    /// Calls a funding entry point as the operator and checks that ETH moved from the LP to the
+    /// deposit contract one for one, that pooled ETH didn't change, and the credentials of every
+    /// deposit. Returns whether it succeeded and how much moved.
     function _fundAndCheck(bytes memory data, address target) internal returns (bool ok, uint256 deposited) {
         uint256 pooledBefore = lp.getTotalPooledEther();
-        uint256 inPlusOutBefore = uint256(lp.totalValueInLp()) + uint256(lp.totalValueOutOfLp());
+        uint256 inBefore = lp.totalValueInLp();
+        uint256 outBefore = lp.totalValueOutOfLp();
+        uint256 lpBalanceBefore = address(lp).balance;
         uint256 depositBefore = depositContract.balance;
 
         vm.recordLogs();
@@ -225,12 +289,15 @@ contract ValidatorFundingHandler is Test {
         Vm.Log[] memory logs = vm.getRecordedLogs();
 
         if (lp.getTotalPooledEther() != pooledBefore) pooledChangedByFunding = true;
-        if (uint256(lp.totalValueInLp()) + uint256(lp.totalValueOutOfLp()) != inPlusOutBefore) inOutNotConserved = true;
+        deposited = depositContract.balance - depositBefore;
+        if (inBefore - lp.totalValueInLp() != deposited || lp.totalValueOutOfLp() - outBefore != deposited) {
+            inOutNotConserved = true;
+        }
+        if (lpBalanceBefore - address(lp).balance != deposited) lpBalanceMismatch = true;
         if (!ok) {
-            if (depositContract.balance != depositBefore) depositDeltaMismatch = true;
+            if (deposited != 0) depositDeltaMismatch = true;
             return (false, 0);
         }
-        deposited = depositContract.balance - depositBefore;
         ghostFunded += deposited;
 
         uint256 fromEvents;
@@ -251,7 +318,7 @@ contract ValidatorFundingHandler is Test {
         if (fromEvents != deposited) depositDeltaMismatch = true;
     }
 
-    function _publish(IEtherFiOracle.OracleReport memory report) internal returns (bool) {
+    function _publish(IEtherFiOracle.OracleReport memory report) internal {
         _moveClock(1024);
         (uint32 slotFrom, uint32 slotTo, uint32 blockFrom) = oracle.blockStampForNextReport();
         report.refSlotFrom = slotFrom;
@@ -262,16 +329,24 @@ contract ValidatorFundingHandler is Test {
         uint32 reportEpoch = slotTo / 32 + 3;
         if (currentEpoch < reportEpoch) _moveClock(32 * (reportEpoch - currentEpoch));
         vm.prank(operator);
-        try oracle.submitReport(report) {} catch {
-            return false;
-        }
+        oracle.submitReport(report);
         _moveClock(uint256(admin.postReportWaitTimeInSlots()) + 1);
-        return true;
     }
 
     function _moveClock(uint256 slots) internal {
         vm.roll(block.number + slots);
         vm.warp(genesis + 12 * block.number);
+    }
+
+    function _paused() internal view returns (bool) {
+        return lp.pausedUntil() >= block.timestamp;
+    }
+
+    function _allLinked(bytes[] memory pks) internal view returns (bool) {
+        for (uint256 i = 0; i < pks.length; i++) {
+            if (nodeOfPk[keccak256(pks[i])] == address(0)) return false;
+        }
+        return true;
     }
 
     function _randomEntries(uint256 seed, uint256 n)
@@ -288,11 +363,24 @@ contract ValidatorFundingHandler is Test {
             ids[i] = s % 29 == 0 ? (s >> 160) % 200_000 : uint256(sha256(abi.encodePacked(pks[i], bytes16(0))));
             amounts[i] = _amount(s >> 16);
         }
+        // Mostly sorted ascending as the oracle sends them; sometimes left in random order,
+        // which also exercises duplicates.
+        if (seed % 10 != 0) _sortById(ids, amounts, pks);
         // A short amounts array now and then.
         if (n > 0 && seed % 23 == 0) {
             uint256[] memory shorter = new uint256[](n - 1);
             for (uint256 i = 0; i + 1 < n; i++) shorter[i] = amounts[i];
             amounts = shorter;
+        }
+    }
+
+    function _sortById(uint256[] memory ids, uint256[] memory amounts, bytes[] memory pks) internal pure {
+        for (uint256 i = 1; i < ids.length; i++) {
+            for (uint256 j = i; j > 0 && ids[j - 1] > ids[j]; j--) {
+                (ids[j - 1], ids[j]) = (ids[j], ids[j - 1]);
+                (amounts[j - 1], amounts[j]) = (amounts[j], amounts[j - 1]);
+                (pks[j - 1], pks[j]) = (pks[j], pks[j - 1]);
+            }
         }
     }
 
@@ -315,35 +403,11 @@ contract ValidatorFundingHandler is Test {
         uint256 total;
         for (uint256 i = 0; i < ids.length; i++) {
             if (ids[i] < 2 ** 128) return false;
+            if (i > 0 && ids[i] <= ids[i - 1]) return false;
             if (amounts[i] < 1 ether || amounts[i] > 2048 ether || amounts[i] % 1 gwei != 0) return false;
             total += amounts[i];
         }
         return total <= ((cap + 1) * elapsed - 1) / 1 days;
-    }
-
-    /// Mirrors EtherFiAdmin's batching: two identical batches collide on the task hash.
-    function _hasDuplicateBatch(uint256[] memory ids, uint256[] memory amounts) internal view returns (bool) {
-        uint256 size = batchSize;
-        uint256 batches = (ids.length + size - 1) / size;
-        for (uint256 a = 0; a < batches; a++) {
-            for (uint256 b = a + 1; b < batches; b++) {
-                if (_batchHash(ids, amounts, a, size) == _batchHash(ids, amounts, b, size)) return true;
-            }
-        }
-        return false;
-    }
-
-    function _batchHash(uint256[] memory ids, uint256[] memory amounts, uint256 batch, uint256 size)
-        internal
-        pure
-        returns (bytes32)
-    {
-        uint256 start = batch * size;
-        uint256 end = start + size > ids.length ? ids.length : start + size;
-        uint256[] memory i_ = new uint256[](end - start);
-        uint256[] memory a_ = new uint256[](end - start);
-        for (uint256 j = start; j < end; j++) (i_[j - start], a_[j - start]) = (ids[j], amounts[j]);
-        return keccak256(abi.encode(i_, a_));
     }
 
     function _recordTasks(bytes32 reportHash, uint256[] memory ids, uint256[] memory amounts, bytes[] memory pks)

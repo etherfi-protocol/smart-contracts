@@ -28,28 +28,32 @@ contract ValidatorFundingInvariantTest is ValidatorFundingFixture {
             nodes[i] = _newNode(i % 2 == 0);
             _link(linked[i], nodes[i]);
         }
-        bytes[] memory unlinked = new bytes[](2);
+        bytes[] memory unlinked = new bytes[](3);
         unlinked[0] = _pubkey(2000);
         unlinked[1] = _pubkey(2001);
+        unlinked[2] = _pubkey(2002);
         _fundLp(10_000 ether);
         // Handle one report first: unpublishReport underflows on a report whose refSlotFrom is 0,
         // and the handler unpublishes every rejected report so the oracle can move on.
         _publishAndExecute(_emptyOracleReport());
 
         handler = new ValidatorFundingHandler(
-            etherFiAdminInstance,
-            etherFiOracleInstance,
-            liquidityPoolInstance,
-            IEtherFiNodesManager(address(managerInstance)),
-            address(depositContractEth2),
-            alice,
-            genesisSlotTimestamp,
+            ValidatorFundingHandler.Deps({
+                admin: etherFiAdminInstance,
+                oracle: etherFiOracleInstance,
+                lp: liquidityPoolInstance,
+                nodesManager: address(managerInstance),
+                stakingManager: address(stakingManagerInstance),
+                depositContract: address(depositContractEth2),
+                operator: alice,
+                genesis: genesisSlotTimestamp
+            }),
             linked,
             nodes,
             unlinked
         );
         targetContract(address(handler));
-        bytes4[] memory sel = new bytes4[](8);
+        bytes4[] memory sel = new bytes4[](9);
         sel[0] = handler.depositToLp.selector;
         sel[1] = handler.publishReport.selector;
         sel[2] = handler.executeTask.selector;
@@ -58,12 +62,14 @@ contract ValidatorFundingInvariantTest is ValidatorFundingFixture {
         sel[5] = handler.togglePause.selector;
         sel[6] = handler.setCap.selector;
         sel[7] = handler.setBatchSize.selector;
+        sel[8] = handler.linkPubkey.selector;
         targetSelector(FuzzSelector({addr: address(handler), selectors: sel}));
     }
 
     function invariant_fundingConservesPooledEth() public view {
         assertFalse(handler.pooledChangedByFunding(), "funding changed pooled ETH");
-        assertFalse(handler.inOutNotConserved(), "funding changed totalValueInLp + totalValueOutOfLp");
+        assertFalse(handler.inOutNotConserved(), "totalValueInLp fell or totalValueOutOfLp rose by other than the deposits");
+        assertFalse(handler.lpBalanceMismatch(), "LP ETH balance fell by other than the deposits");
     }
 
     function invariant_depositContractGainsExactlyFundedAmounts() public view {
@@ -88,11 +94,32 @@ contract ValidatorFundingInvariantTest is ValidatorFundingFixture {
         assertFalse(handler.validityMismatch(), "report acceptance differs from the reference model");
     }
 
+    function invariant_noUnexpectedOutcome() public view {
+        assertFalse(handler.unexpectedFailure(), "a call that should succeed failed, or one that should fail succeeded");
+    }
+
     function afterInvariant() external view {
         console2.log("reports accepted", handler.reportsAccepted());
         console2.log("reports rejected", handler.reportsRejected());
         console2.log("tasks executed", handler.tasksExecuted());
         console2.log("tampered rejected", handler.tamperedRejected());
         console2.log("direct fundings", handler.directFunded());
+    }
+
+    /// The handler can build an accepted report and execute its task honestly. If report or task
+    /// construction breaks, this fails instead of the invariants passing with nothing exercised.
+    function test_handlerReachesHonestExecution() public {
+        for (uint256 i = 0; i < 3; i++) handler.linkPubkey(i, i % 2 == 0);
+        for (uint256 seed = 1; seed < 40 && handler.taskCount() == 0; seed++) {
+            handler.publishReport(seed, 3);
+        }
+        assertGt(handler.reportsAccepted(), 0, "no report accepted");
+        for (uint256 i = 0; i < handler.taskCount() && handler.tasksExecuted() == 0; i++) {
+            handler.executeTask(i, 1);
+        }
+        assertGt(handler.tasksExecuted(), 0, "no honest task executed");
+        assertFalse(handler.unexpectedFailure());
+        handler.directFund(7, 2);
+        assertFalse(handler.unexpectedFailure());
     }
 }
