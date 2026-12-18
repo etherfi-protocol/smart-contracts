@@ -107,8 +107,9 @@ contract NonEigenPodCredentialsTest is PreludeTest {
     /// @dev The full 1 ETH create then 31 ETH top-up flow against node credentials.
     /// @dev The expected credentials are built literally rather than read back from the resolver.
     ///      Deriving them from the resolver would make this test self-consistent and unable to
-    ///      catch a resolver bug. Here, if any of the three creation paths resolves a different
-    ///      target, its deposit-root check reverts IncorrectBeaconRoot.
+    ///      catch a resolver bug. Here, if a creation path resolves a different target, its
+    ///      deposit-root check reverts IncorrectBeaconRoot. fundValidators builds its own root from the
+    ///      linked node; validator-funding.t.sol checks the credentials its deposits carry.
     function test_podLess_fullCreationFlowUsesNodeCredentials() public {
         address node = _newPodLessNode();
         bytes memory creds = abi.encodePacked(bytes1(0x02), bytes11(0x0), node);

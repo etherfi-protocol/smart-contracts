@@ -401,9 +401,8 @@ contract PodLessValidatorFlowsIntegrationTest is TestSetup, Deployed {
         assertEq(outDelta, 32 ether, "funded to activation size");
     }
 
-    /// @notice Pins EtherFiAdmin's credential derivation to StakingManager's. These are separate
-    ///         implementations of the same rule, and a disagreement is invisible until a top-up
-    ///         reverts IncorrectBeaconRoot, so assert it directly for both regimes.
+    /// @notice Pins the credential target StakingManager derives for funding deposits, for a node
+    ///         without a pod and a node with one.
     function test_credentialTarget_isNodeWithoutPod_andPodWithOne() public {
         _grantValidatorCreationRoles();
 
