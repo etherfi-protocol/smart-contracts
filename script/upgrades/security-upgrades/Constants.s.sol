@@ -66,7 +66,8 @@ abstract contract SecurityUpgradesConstants is Deployed {
     uint256 internal constant ADMIN_MAX_VALIDATOR_TASK_BATCH_SIZE = 100; // 50 Currently
     uint256 internal constant ADMIN_STALE_ORACLE_REPORT_BLOCK_WINDOW = 7200 * 14; // ~14 days @ 12s blocks
     uint256 internal constant ADMIN_MAX_FINALIZED_WITHDRAWAL_AMOUNT_PER_DAY = 150_000 ether; // greater than the highest single day finalization we have seen of 130k ETH
-    uint256 internal constant ADMIN_MAX_VALIDATORS_TO_APPROVE_PER_DAY = 100;
+    // Highest daily validator funding cap, in wei (was a validator count of 100 before PR 509).
+    uint256 internal constant ADMIN_MAX_ACCEPTABLE_VALIDATOR_FUNDING_PER_DAY = 150_000 ether;
     // rationale: 3500 requests x 4000 gas cost ~ 14M gas which we consider is max acceptable limit for grefining, 
     // anyone making that many requests will be flagged for grefining and their requests can be invalidated
     uint256 internal constant ADMIN_MAX_REQUESTS_TO_FINALIZE_PER_REPORT = 3500;

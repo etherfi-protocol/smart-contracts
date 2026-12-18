@@ -193,7 +193,8 @@ contract NonEigenPodCredsTransactions is DeployNonEigenPodCreds {
     }
 
     function _etherFiAdminImmutableSelectors() internal pure returns (bytes4[] memory s) {
-        s = new bytes4[](14);
+        // maxAcceptableValidatorFundingAmountPerDay is left out: the live impl before PR 509 lacks it.
+        s = new bytes4[](13);
         s[0] = bytes4(keccak256("etherFiOracle()"));
         s[1] = bytes4(keccak256("stakingManager()"));
         s[2] = bytes4(keccak256("auctionManager()"));
@@ -206,8 +207,7 @@ contract NonEigenPodCredsTransactions is DeployNonEigenPodCreds {
         s[9] = bytes4(keccak256("maxValidatorTaskBatchSize()"));
         s[10] = bytes4(keccak256("maxNumberOfRequestsToFinalizePerReport()"));
         s[11] = bytes4(keccak256("maxAcceptableFinalizedWithdrawalAmountPerDay()"));
-        s[12] = bytes4(keccak256("maxAcceptableNumValidatorsToApprovePerDay()"));
-        s[13] = bytes4(keccak256("staleOracleReportBlockWindow()"));
+        s[12] = bytes4(keccak256("staleOracleReportBlockWindow()"));
     }
 
     function _snapshotImmutables() internal {

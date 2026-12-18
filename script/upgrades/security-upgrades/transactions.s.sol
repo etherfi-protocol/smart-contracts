@@ -649,7 +649,7 @@ contract SecurityUpgradesScript is Script, SecurityUpgradesConstants, Utils {
             ADMIN_MAX_VALIDATOR_TASK_BATCH_SIZE,
             ADMIN_STALE_ORACLE_REPORT_BLOCK_WINDOW,
             ADMIN_MAX_FINALIZED_WITHDRAWAL_AMOUNT_PER_DAY,
-            ADMIN_MAX_VALIDATORS_TO_APPROVE_PER_DAY,
+            ADMIN_MAX_ACCEPTABLE_VALIDATOR_FUNDING_PER_DAY,
             ADMIN_MAX_REQUESTS_TO_FINALIZE_PER_REPORT
         );
         codeChecker.assertByteCodeMatch(etherFiAdminImpl, address(fresh));
@@ -924,7 +924,8 @@ contract SecurityUpgradesScript is Script, SecurityUpgradesConstants, Utils {
     }
     // oracle
     function _adminImmSels() internal pure returns (bytes4[] memory s) {
-        s = new bytes4[](14);
+        // maxAcceptableValidatorFundingAmountPerDay is left out: the live impl before PR 509 lacks it.
+        s = new bytes4[](13);
         s[0]  = bytes4(keccak256("etherFiOracle()"));
         s[1]  = bytes4(keccak256("stakingManager()"));
         s[2]  = bytes4(keccak256("auctionManager()"));
@@ -936,9 +937,8 @@ contract SecurityUpgradesScript is Script, SecurityUpgradesConstants, Utils {
         s[8]  = bytes4(keccak256("maxAcceptableRebaseAprInBps()"));
         s[9]  = bytes4(keccak256("maxValidatorTaskBatchSize()"));
         s[10] = bytes4(keccak256("maxAcceptableFinalizedWithdrawalAmountPerDay()"));
-        s[11] = bytes4(keccak256("maxAcceptableNumValidatorsToApprovePerDay()"));
-        s[12] = bytes4(keccak256("staleOracleReportBlockWindow()"));
-        s[13] = bytes4(keccak256("maxNumberOfRequestsToFinalizePerReport()"));
+        s[11] = bytes4(keccak256("staleOracleReportBlockWindow()"));
+        s[12] = bytes4(keccak256("maxNumberOfRequestsToFinalizePerReport()"));
     }
     function _oracleImmSels() internal pure returns (bytes4[] memory s) {
         s = new bytes4[](3);
