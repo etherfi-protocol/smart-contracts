@@ -9,9 +9,10 @@ import {IERC20Permit} from "@openzeppelin/contracts/token/ERC20/extensions/draft
 import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import {ILayerZeroTellerWithRateLimiting} from "@etherfi/interfaces/liquid-interfaces/ILayerZeroTellerWithRateLimiting.sol";
 import {PausableUpgradeable} from "@openzeppelin-upgradeable/contracts/security/PausableUpgradeable.sol";
+import {RolesLibrary} from "@etherfi/governance/utils/RolesLibrary.sol";
 
 
-contract LiquidRefer is Initializable, UUPSUpgradeable, OwnableUpgradeable, PausableUpgradeable {
+contract LiquidRefer is Initializable, UUPSUpgradeable, OwnableUpgradeable, PausableUpgradeable, RolesLibrary {
     using SafeERC20 for IERC20;
 
     event Referral(address indexed vault, address indexed referrer, uint256 amount);
@@ -24,7 +25,7 @@ contract LiquidRefer is Initializable, UUPSUpgradeable, OwnableUpgradeable, Paus
     }   
 
     /// @custom:oz-upgrades-unsafe-allow constructor
-    constructor() {
+    constructor(address _roleRegistry) RolesLibrary(_roleRegistry) {
         _disableInitializers();
     }
 
@@ -93,9 +94,8 @@ contract LiquidRefer is Initializable, UUPSUpgradeable, OwnableUpgradeable, Paus
         _unpause();
     }
 
-   function _authorizeUpgrade(address /* newImplementation */) internal view override {
-        _checkOwner();
-    }
+    /// @dev Upgrades go through the upgrade timelock, like the other protocol contracts; the owner keeps pause and whitelist
+    function _authorizeUpgrade(address /* newImplementation */) internal override onlyUpgradeTimelock {}
      function getImplementation() external view returns (address) {
         return _getImplementation();
     }
