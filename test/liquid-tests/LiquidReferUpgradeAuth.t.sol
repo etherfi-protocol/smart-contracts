@@ -73,6 +73,68 @@ contract LiquidReferUpgradeAuthTest is Test {
         liquidRefer.toggleWhiteList(teller, true);
         vm.stopPrank();
     }
+
+    /// @dev Grants `who` each RoleRegistry role whose bit is set in `mask`, optionally skipping UPGRADE_TIMELOCK_ROLE.
+    function _grantRoleMask(address who, uint256 mask, bool skipUpgradeTimelock) internal {
+        bytes32[9] memory roles = [
+            roleRegistry.UPGRADE_TIMELOCK_ROLE(),
+            roleRegistry.OPERATION_TIMELOCK_ROLE(),
+            roleRegistry.OPERATION_MULTISIG_ROLE(),
+            roleRegistry.SUPER_GUARDIAN_ROLE(),
+            roleRegistry.GUARDIAN_ROLE(),
+            roleRegistry.ORACLE_OPERATIONS_ROLE(),
+            roleRegistry.HOUSEKEEPING_OPERATIONS_ROLE(),
+            roleRegistry.EXECUTOR_OPERATIONS_ROLE(),
+            roleRegistry.EIGENPOD_OPERATIONS_ROLE()
+        ];
+        vm.startPrank(owner);
+        for (uint256 i = skipUpgradeTimelock ? 1 : 0; i < roles.length; i++) {
+            if ((mask >> i) & 1 == 1) roleRegistry.grantRole(roles[i], who);
+        }
+        vm.stopPrank();
+    }
+
+    function _assumeFuzzCaller(address caller) internal pure {
+        assumeNotZeroAddress(caller);
+        assumeNotPrecompile(caller);
+        assumeNotForgeAddress(caller);
+    }
+
+    /// Pins the upgrade gate: any caller without UPGRADE_TIMELOCK_ROLE reverts, whatever other
+    /// roles it holds and whether or not it is the owner.
+    function testFuzz_upgrade_onlyUpgradeTimelock(address caller, uint16 roleMask, bool callerIsOwner) public {
+        if (callerIsOwner) caller = owner;
+        _assumeFuzzCaller(caller);
+        vm.assume(caller != upgradeTimelock);
+        _grantRoleMask(caller, roleMask, true);
+        LiquidRefer newImpl = new LiquidRefer(address(roleRegistry));
+
+        vm.prank(caller);
+        vm.expectRevert(RoleRegistry.OnlyUpgradeTimelock.selector);
+        liquidRefer.upgradeTo(address(newImpl));
+    }
+
+    /// Pins pause, unpause and the teller whitelist to the owner: a non-owner holding every
+    /// RoleRegistry role, the upgrade timelock included, reverts.
+    function testFuzz_pauseAndWhitelist_onlyOwner(address caller) public {
+        _assumeFuzzCaller(caller);
+        vm.assume(caller != owner);
+        _grantRoleMask(caller, type(uint256).max, false);
+
+        vm.startPrank(caller);
+        vm.expectRevert("Ownable: caller is not the owner");
+        liquidRefer.pause();
+        vm.expectRevert("Ownable: caller is not the owner");
+        liquidRefer.toggleWhiteList(teller, true);
+        vm.stopPrank();
+
+        vm.prank(owner);
+        liquidRefer.pause();
+        vm.prank(caller);
+        vm.expectRevert("Ownable: caller is not the owner");
+        liquidRefer.unpause();
+        assertTrue(liquidRefer.paused());
+    }
 }
 
 /// @notice Mainnet migration: the live implementation only checks owner, so the operating Safe performs this one

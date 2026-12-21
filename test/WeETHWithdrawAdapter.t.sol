@@ -335,4 +335,29 @@ contract WeETHWithdrawAdapterTest is TestSetup {
         }
         assertEq(total, eEthAmount, "chunks sum to unwrapped eETH");
     }
+
+    /// Pins the adapter's upgrade gate: any mix of roles other than UPGRADE_TIMELOCK_ROLE reverts,
+    /// and a holder of only that role upgrades. The pause gates are in test/PausableGates.t.sol.
+    function testFuzz_adapter_upgrade_onlyUpgradeTimelock(address caller, uint16 roleMask) public {
+        _assumeRoleless(caller);
+        bytes32 upgradeTimelockRole = roleRegistryInstance.UPGRADE_TIMELOCK_ROLE();
+        _grantRoleMask(caller, roleMask, upgradeTimelockRole);
+        WeETHWithdrawAdapter newImpl = new WeETHWithdrawAdapter(
+            address(weEthInstance),
+            address(eETHInstance),
+            address(liquidityPoolInstance),
+            address(roleRegistryInstance),
+            address(blacklisterInstance)
+        );
+
+        vm.prank(caller);
+        vm.expectRevert(RoleRegistry.OnlyUpgradeTimelock.selector);
+        adapter.upgradeTo(address(newImpl));
+
+        address upgradeTimelockOnly = makeAddr("upgradeTimelockOnly");
+        _grantSingleRole(upgradeTimelockOnly, upgradeTimelockRole);
+        vm.prank(upgradeTimelockOnly);
+        adapter.upgradeTo(address(newImpl));
+        assertEq(adapter.getImplementation(), address(newImpl));
+    }
 }
