@@ -84,7 +84,7 @@ contract ValidatorFundingHandler is Test {
     uint256 public reportsRejected;
     uint256 public tasksExecuted;
     uint256 public tamperedRejected;
-    uint256 public directFunded;
+    uint256 public directFunded; // must stay 0: only EtherFiAdmin may fund
 
     struct Deps {
         EtherFiAdmin admin;
@@ -221,23 +221,17 @@ contract ValidatorFundingHandler is Test {
         linkedPks.push(pk);
     }
 
+    /// Calls LiquidityPool.fundValidators directly as an ORACLE_OPERATIONS_ROLE holder. Only
+    /// EtherFiAdmin may fund, so this must always revert and move nothing.
     function directFund(uint256 seed, uint8 n) external {
         n = uint8(bound(n, 1, 4));
         IStakingManager.ValidatorFunding[] memory f = new IStakingManager.ValidatorFunding[](n);
-        bytes[] memory pks = new bytes[](n);
-        uint256 total;
-        bool legal = true;
         for (uint256 i = 0; i < n; i++) {
             uint256 s = uint256(keccak256(abi.encode(seed, i)));
-            pks[i] = s % 5 == 0 ? unlinkedPks[s % unlinkedPks.length] : linkedPks[s % linkedPks.length];
-            f[i].publicKey = pks[i];
+            f[i].publicKey = s % 5 == 0 ? unlinkedPks[s % unlinkedPks.length] : linkedPks[s % linkedPks.length];
             f[i].amount = _amount(s);
-            total += f[i].amount;
-            if (f[i].amount < 1 ether || f[i].amount > 2048 ether || f[i].amount % 1 gwei != 0) legal = false;
         }
-        bool expectOk = legal && !_paused() && _allLinked(pks) && total <= lp.totalValueInLp();
         (bool ok,) = _fundAndCheck(abi.encodeCall(lp.fundValidators, (f)), address(lp));
-        if (ok != expectOk) unexpectedFailure = true;
         if (ok) directFunded++;
     }
 
@@ -258,7 +252,7 @@ contract ValidatorFundingHandler is Test {
         uint256 pick = seed % 8;
         uint256 cap = pick == 0 ? 0 : pick == 1 ? bound(seed, 1 ether, 100 ether) : pick < 5
             ? bound(seed, 100 ether, 20_000 ether)
-            : admin.maxAcceptableValidatorFundingAmountPerDay();
+            : 1_000_000 ether;
         vm.prank(operator);
         admin.updateMaxValidatorFundingAmountPerDay(cap);
     }

@@ -97,7 +97,7 @@ contract NonEigenPodValidatorLifecycleTest is PreludeTest {
 
         // Step 7: 31 ETH top-up
         IStakingManager.ValidatorFunding[] memory fundings = toFundings(s.pubkey, 31 ether);
-        vm.prank(admin);
+        vm.prank(LiquidityPool(payable(address(liquidityPool))).etherFiAdminContract());
         liquidityPool.fundValidators(fundings);
 
         assertEq(liquidityPool.totalValueOutOfLp(), outBefore + 32 ether);
@@ -210,8 +210,8 @@ contract NonEigenPodValidatorLifecycleTest is PreludeTest {
         Spun memory s = _prepare();
         IStakingManager.ValidatorFunding[] memory fundings = toFundings(s.pubkey, 31 ether);
 
+        vm.prank(LiquidityPool(payable(address(liquidityPool))).etherFiAdminContract());
         vm.expectRevert(IStakingManager.UnlinkedPubkey.selector);
-        vm.prank(admin);
         liquidityPool.fundValidators(fundings);
     }
 

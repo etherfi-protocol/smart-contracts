@@ -649,7 +649,6 @@ contract SecurityUpgradesScript is Script, SecurityUpgradesConstants, Utils {
             ADMIN_MAX_VALIDATOR_TASK_BATCH_SIZE,
             ADMIN_STALE_ORACLE_REPORT_BLOCK_WINDOW,
             ADMIN_MAX_FINALIZED_WITHDRAWAL_AMOUNT_PER_DAY,
-            ADMIN_MAX_ACCEPTABLE_VALIDATOR_FUNDING_PER_DAY,
             ADMIN_MAX_REQUESTS_TO_FINALIZE_PER_REPORT
         );
         codeChecker.assertByteCodeMatch(etherFiAdminImpl, address(fresh));
@@ -924,7 +923,7 @@ contract SecurityUpgradesScript is Script, SecurityUpgradesConstants, Utils {
     }
     // oracle
     function _adminImmSels() internal pure returns (bytes4[] memory s) {
-        // maxAcceptableValidatorFundingAmountPerDay is left out: the live impl before PR 509 lacks it.
+        // maxAcceptableNumValidatorsToApprovePerDay is left out: PR 509 removed it.
         s = new bytes4[](13);
         s[0]  = bytes4(keccak256("etherFiOracle()"));
         s[1]  = bytes4(keccak256("stakingManager()"));

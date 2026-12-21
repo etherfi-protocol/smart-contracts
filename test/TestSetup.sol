@@ -653,7 +653,7 @@ contract TestSetup is Test, ContractCodeChecker, DepositDataGeneration {
                 priorityWithdrawalQueue: address(priorityQueueInstance)
             }),
             10_000, 1_000, 7200,
-            100_000 ether, 1_000_000 ether, 1000
+            100_000 ether, 1000
         ));
         vm.prank(roleRegistryInstance.owner());
         etherFiAdminInstance.upgradeTo(newAdminImpl);
@@ -1243,7 +1243,7 @@ contract TestSetup is Test, ContractCodeChecker, DepositDataGeneration {
                 roleRegistry: address(roleRegistryInstance),
                 priorityWithdrawalQueue: address(priorityQueueProxy)
             }),
-            10_000, 1_000, 7200, 100_000 ether, 1_000_000 ether, 1000
+            10_000, 1_000, 7200, 100_000 ether, 1000
         );
         etherFiAdminInstance.upgradeTo(address(etherFiAdminImplementation));
 
@@ -1524,7 +1524,7 @@ contract TestSetup is Test, ContractCodeChecker, DepositDataGeneration {
                 priorityWithdrawalQueue: address(priorityQueueInstance)
             }),
             10_000, 1_000, 7200
-        , 100_000 ether, 1_000_000 ether, 1000));
+        , 100_000 ether, 1000));
         vm.prank(roleRegistryInstance.owner());
         etherFiAdminInstance.upgradeTo(newAdminImpl);
     }
@@ -1546,7 +1546,7 @@ contract TestSetup is Test, ContractCodeChecker, DepositDataGeneration {
                 priorityWithdrawalQueue: address(priorityQueueInstance)
             }),
             10_000, 1_000, 7200
-        , 100_000 ether, 1_000_000 ether, 1000));
+        , 100_000 ether, 1000));
         vm.prank(roleRegistryInstance.owner());
         etherFiAdminInstance.upgradeTo(newAdminImpl);
     }
@@ -2154,10 +2154,8 @@ contract TestSetup is Test, ContractCodeChecker, DepositDataGeneration {
         for (uint256 i = 0; i < pubKey.length; i++) {
             fundings[i] = IStakingManager.ValidatorFunding({publicKey: pubKey[i], amount: 31 ether});
         }
-        vm.startPrank(admin);
-        // TODO(Dave): fix for new deposit flow
+        vm.prank(address(etherFiAdminInstance));
         liquidityPoolInstance.fundValidators(fundings);
-        vm.stopPrank();
 
         return newValidators;
     }

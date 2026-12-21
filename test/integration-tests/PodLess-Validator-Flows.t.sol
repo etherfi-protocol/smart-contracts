@@ -88,7 +88,7 @@ contract PodLessValidatorFlowsIntegrationTest is TestSetup, Deployed {
         roleRegistryInstance.grantRole(roleRegistryInstance.OPERATION_TIMELOCK_ROLE(), rrOwner);
         roleRegistryInstance.grantRole(roleRegistryInstance.ORACLE_OPERATIONS_ROLE(), ADMIN_EOA);
         // Otherwise executeTasks rejects the approval against the per-day cap.
-        etherFiAdminInstance.updateMaxValidatorFundingAmountPerDay(etherFiAdminInstance.maxAcceptableValidatorFundingAmountPerDay());
+        etherFiAdminInstance.updateMaxValidatorFundingAmountPerDay(1_000_000 ether);
         vm.stopPrank();
 
         _syncAdminToOracle();

@@ -146,7 +146,7 @@ contract NonEigenPodCredentialsTest is PreludeTest {
         assertEq(liquidityPool.totalValueOutOfLp(), outBefore + 1 ether);
 
         IStakingManager.ValidatorFunding[] memory fundings = toFundings(pubkey, confirmAmount);
-        vm.prank(admin);
+        vm.prank(LiquidityPool(payable(address(liquidityPool))).etherFiAdminContract());
         liquidityPool.fundValidators(fundings);
 
         assertEq(liquidityPool.totalValueOutOfLp(), outBefore + validatorSize);

@@ -44,7 +44,6 @@ contract OraclePodlessFundingTest is PreludeTest {
             cur.maxValidatorTaskBatchSize(),
             cur.staleOracleReportBlockWindow(),
             cur.maxAcceptableFinalizedWithdrawalAmountPerDay(),
-            1_000_000 ether, // maxAcceptableValidatorFundingAmountPerDay: the live impl predates this getter
             cur.maxNumberOfRequestsToFinalizePerReport()
         );
         vm.store(proxy, IMPL_SLOT, bytes32(uint256(uint160(address(newImpl)))));

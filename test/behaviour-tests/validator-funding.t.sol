@@ -60,14 +60,14 @@ contract ValidatorFundingTest is PreludeTest {
 
     function _fund(bytes memory pubkey, uint256 amount) internal {
         IStakingManager.ValidatorFunding[] memory f = toFundings(pubkey, amount);
-        vm.prank(admin); // ORACLE_OPERATIONS_ROLE
+        vm.prank(LiquidityPool(payable(address(liquidityPool))).etherFiAdminContract()); // ORACLE_OPERATIONS_ROLE
         liquidityPool.fundValidators(f);
     }
 
     function _expectFundRevert(bytes memory pubkey, uint256 amount, bytes4 selector) internal {
         IStakingManager.ValidatorFunding[] memory f = toFundings(pubkey, amount);
+        vm.prank(LiquidityPool(payable(address(liquidityPool))).etherFiAdminContract());
         vm.expectRevert(selector);
-        vm.prank(admin);
         liquidityPool.fundValidators(f);
     }
 
@@ -118,7 +118,7 @@ contract ValidatorFundingTest is PreludeTest {
         IStakingManager.ValidatorFunding[] memory f = new IStakingManager.ValidatorFunding[](2);
         f[0] = IStakingManager.ValidatorFunding({publicKey: a.pubkey, amount: 31 ether});
         f[1] = IStakingManager.ValidatorFunding({publicKey: b.pubkey, amount: 1999 ether});
-        vm.prank(admin);
+        vm.prank(LiquidityPool(payable(address(liquidityPool))).etherFiAdminContract());
         liquidityPool.fundValidators(f);
 
         assertEq(liquidityPool.totalValueOutOfLp(), outBefore + 2030 ether);
@@ -143,11 +143,21 @@ contract ValidatorFundingTest is PreludeTest {
     //--------------------------------  ACCESS CONTROL  ------------------------------------
     //--------------------------------------------------------------------------------------
 
-    function test_fund_requiresOracleOperations() public {
+    /// Only EtherFiAdmin may fund: the live ORACLE_OPERATIONS_ROLE holders (the stake-ops EOA and
+    /// the Operating Admin Safe) and an arbitrary address all revert.
+    function test_fund_onlyEtherFiAdmin() public {
         IStakingManager.ValidatorFunding[] memory f = toFundings(vm.randomBytes(48), 31 ether);
-        vm.expectRevert(RoleRegistry.OnlyOracleOperations.selector);
-        vm.prank(makeAddr("rando"));
-        liquidityPool.fundValidators(f);
+        address[4] memory callers = [
+            0x62A44D2493AfC2B25B51b01706Ed7Ea10cF80e34, // ORACLE_OPERATIONS_ROLE, stake-ops EOA
+            0x2aCA71020De61bb532008049e1Bd41E451aE8AdC, // ORACLE_OPERATIONS_ROLE, Operating Admin Safe
+            admin,
+            makeAddr("rando")
+        ];
+        for (uint256 i = 0; i < callers.length; i++) {
+            vm.expectRevert(LiquidityPool.IncorrectCaller.selector);
+            vm.prank(callers[i]);
+            liquidityPool.fundValidators(f);
+        }
     }
 
     function test_fund_stakingManagerOnlyAcceptsLiquidityPool() public {

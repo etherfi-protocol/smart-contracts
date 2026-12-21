@@ -1846,22 +1846,24 @@ contract LiquidityPoolTest is TestSetup {
         liquidityPoolInstance.fundValidators(emptyFundings);
     }
 
-    /// @dev Auth gate must accept the EtherFiAdmin proxy as a caller without requiring
-    ///      ORACLE_OPERATIONS_ROLE. EtherFiAdmin.executeValidatorApprovalTask itself gates
-    ///      the oracle EOA caller; the LP gate here exists to admit the admin's forwarded
-    ///      call. An empty payload succeeds, which proves the gate accepted.
+    /// @dev EtherFiAdmin is the only caller. An empty payload succeeds, which proves the gate accepted.
     function test_fundValidators_acceptsEtherFiAdmin() public {
         IStakingManager.ValidatorFunding[] memory emptyFundings;
         vm.prank(address(etherFiAdminInstance));
         liquidityPoolInstance.fundValidators(emptyFundings);
     }
 
-    /// @dev A random EOA without ORACLE_OPERATIONS_ROLE must still be rejected by the gate.
-    function test_fundValidators_rejectsUnauthorized() public {
+    /// @dev Nobody but EtherFiAdmin may fund: not an ORACLE_OPERATIONS_ROLE holder (alice), not the
+    ///      owner or the operating multisig, not an arbitrary address.
+    function test_fundValidators_rejectsEveryoneButEtherFiAdmin() public {
         IStakingManager.ValidatorFunding[] memory emptyFundings;
-        vm.prank(bob); // not an oracle ops role holder
-        vm.expectRevert(RoleRegistry.OnlyOracleOperations.selector);
-        liquidityPoolInstance.fundValidators(emptyFundings);
+        assertTrue(roleRegistryInstance.hasRole(roleRegistryInstance.ORACLE_OPERATIONS_ROLE(), alice));
+        address[3] memory callers = [alice, owner, bob];
+        for (uint256 i = 0; i < callers.length; i++) {
+            vm.prank(callers[i]);
+            vm.expectRevert(LiquidityPool.IncorrectCaller.selector);
+            liquidityPoolInstance.fundValidators(emptyFundings);
+        }
     }
 
     function test_deposit_unblockedAfterPauseExpires() public {

@@ -1063,62 +1063,47 @@ contract EtherFiOracleTest is TestSetup {
     }
 
     function test_constructor_maxValidatorTaskBatchSize_guardrail() public {
-        EtherFiAdmin nonZeroValue = new EtherFiAdmin(_defaultEtherFiAdminCtorAddrs(), 500, 1_000, 7200, 100_000 ether, 1_000_000 ether, 1000);
+        EtherFiAdmin nonZeroValue = new EtherFiAdmin(_defaultEtherFiAdminCtorAddrs(), 500, 1_000, 7200, 100_000 ether, 1000);
         assertEq(nonZeroValue.maxValidatorTaskBatchSize(), 1_000);
 
         // value 0 reverts
         vm.expectRevert(EtherFiAdmin.InvalidValidatorTaskBatchSize.selector);
-        new EtherFiAdmin(_defaultEtherFiAdminCtorAddrs(), 500, 0, 7200, 100_000 ether, 1_000_000 ether, 1000);
+        new EtherFiAdmin(_defaultEtherFiAdminCtorAddrs(), 500, 0, 7200, 100_000 ether, 1000);
     }
 
     function test_constructor_maxAcceptableRebaseAprInBps_guardrail() public {
-        EtherFiAdmin validValue = new EtherFiAdmin(_defaultEtherFiAdminCtorAddrs(), 500, 1_000, 7200, 100_000 ether, 1_000_000 ether, 1000);
+        EtherFiAdmin validValue = new EtherFiAdmin(_defaultEtherFiAdminCtorAddrs(), 500, 1_000, 7200, 100_000 ether, 1000);
         assertEq(validValue.maxAcceptableRebaseAprInBps(), 500);
 
         // value 0 reverts
         vm.expectRevert(EtherFiAdmin.InvalidMaxAcceptableRebaseApr.selector);
-        new EtherFiAdmin(_defaultEtherFiAdminCtorAddrs(), 0, 1_000, 7200, 100_000 ether, 1_000_000 ether, 1000);
+        new EtherFiAdmin(_defaultEtherFiAdminCtorAddrs(), 0, 1_000, 7200, 100_000 ether, 1000);
 
         // negative values revert
         vm.expectRevert(EtherFiAdmin.InvalidMaxAcceptableRebaseApr.selector);
-        new EtherFiAdmin(_defaultEtherFiAdminCtorAddrs(), -1, 1_000, 7200, 100_000 ether, 1_000_000 ether, 1000);
+        new EtherFiAdmin(_defaultEtherFiAdminCtorAddrs(), -1, 1_000, 7200, 100_000 ether, 1000);
 
         // values above 10_000 revert
         vm.expectRevert(EtherFiAdmin.InvalidMaxAcceptableRebaseApr.selector);
-        new EtherFiAdmin(_defaultEtherFiAdminCtorAddrs(), 10_001, 1_000, 7200, 100_000 ether, 1_000_000 ether, 1000);
+        new EtherFiAdmin(_defaultEtherFiAdminCtorAddrs(), 10_001, 1_000, 7200, 100_000 ether, 1000);
     }
 
     function test_constructor_staleOracleReportBlockWindow_guardrail() public {
-        EtherFiAdmin validValue = new EtherFiAdmin(_defaultEtherFiAdminCtorAddrs(), 500, 1_000, 7200, 100_000 ether, 1_000_000 ether, 1000);
+        EtherFiAdmin validValue = new EtherFiAdmin(_defaultEtherFiAdminCtorAddrs(), 500, 1_000, 7200, 100_000 ether, 1000);
         assertEq(validValue.staleOracleReportBlockWindow(), 7200);
 
         // value 0 reverts
         vm.expectRevert(EtherFiAdmin.InvalidStaleOracleReportBlockWindow.selector);
-        new EtherFiAdmin(_defaultEtherFiAdminCtorAddrs(), 500, 1_000, 0, 100_000 ether, 1_000_000 ether, 1000);
+        new EtherFiAdmin(_defaultEtherFiAdminCtorAddrs(), 500, 1_000, 0, 100_000 ether, 1000);
     }
 
     function test_constructor_maxAcceptableFinalizedWithdrawalAmountPerDay_guardrail() public {
-        EtherFiAdmin validValue = new EtherFiAdmin(_defaultEtherFiAdminCtorAddrs(), 500, 1_000, 7200, 100_000 ether, 1_000_000 ether, 1000);
+        EtherFiAdmin validValue = new EtherFiAdmin(_defaultEtherFiAdminCtorAddrs(), 500, 1_000, 7200, 100_000 ether, 1000);
         assertEq(validValue.maxAcceptableFinalizedWithdrawalAmountPerDay(), 100_000 ether);
 
         // value 0 reverts
         vm.expectRevert(EtherFiAdmin.InvalidMaxAcceptableFinalizedWithdrawalAmount.selector);
-        new EtherFiAdmin(_defaultEtherFiAdminCtorAddrs(), 500, 1_000, 7200, 0, 500, 1000);
-    }
-
-    /// The ceiling is in wei: below one 2048 ETH deposit or above 1M ETH it is in the wrong unit,
-    /// such as the old validator-count argument (100) the upgrade scripts used to pass.
-    function test_constructor_maxAcceptableValidatorFundingAmountPerDay_bounds() public {
-        IEtherFiAdmin.ConstructorAddresses memory addrs = _defaultEtherFiAdminCtorAddrs();
-        uint256[4] memory bad = [uint256(0), 100, 2048 ether - 1, 1_000_000 ether + 1];
-        for (uint256 i = 0; i < bad.length; i++) {
-            vm.expectRevert(EtherFiAdmin.InvalidMaxValidatorFundingAmountPerDay.selector);
-            new EtherFiAdmin(addrs, 500, 1_000, 7200, 100_000 ether, bad[i], 1000);
-        }
-        EtherFiAdmin low = new EtherFiAdmin(addrs, 500, 1_000, 7200, 100_000 ether, 2048 ether, 1000);
-        assertEq(low.maxAcceptableValidatorFundingAmountPerDay(), 2048 ether);
-        EtherFiAdmin high = new EtherFiAdmin(addrs, 500, 1_000, 7200, 100_000 ether, 1_000_000 ether, 1000);
-        assertEq(high.maxAcceptableValidatorFundingAmountPerDay(), 1_000_000 ether);
+        new EtherFiAdmin(_defaultEtherFiAdminCtorAddrs(), 500, 1_000, 7200, 0, 1000);
     }
 
     function test_executeValidatorApprovalTask() public {
@@ -2811,14 +2796,20 @@ contract EtherFiOracleTest is TestSetup {
         etherFiAdminInstance.executeValidatorApprovalTask(reportHash, report.validatorsToApprove, report.validatorFundingAmounts, pubKeys);
     }
 
-    function test_updateMaxValidatorFundingAmountPerDay_revertsAboveAcceptable() public {
-        uint256 ceiling = etherFiAdminInstance.maxAcceptableValidatorFundingAmountPerDay();
-        vm.prank(alice);
-        vm.expectRevert(EtherFiAdmin.InvalidMaxValidatorFundingAmountPerDay.selector);
-        etherFiAdminInstance.updateMaxValidatorFundingAmountPerDay(ceiling + 1);
+    function test_updateMaxValidatorFundingAmountPerDay_onlyOperatingTimelock() public {
+        vm.prank(makeAddr("notTheTimelock"));
+        vm.expectRevert(RoleRegistry.OnlyOperatingTimelock.selector);
+        etherFiAdminInstance.updateMaxValidatorFundingAmountPerDay(1 ether);
+    }
 
-        vm.prank(alice);
-        etherFiAdminInstance.updateMaxValidatorFundingAmountPerDay(ceiling);
-        assertEq(etherFiAdminInstance.maxValidatorFundingAmountPerDay(), ceiling);
+    function test_updateMaxValidatorFundingAmountPerDay_acceptsZeroAndLargeValuesAndEmits() public {
+        uint256[3] memory caps = [uint256(0), 20_000 ether, type(uint256).max];
+        for (uint256 i = 0; i < caps.length; i++) {
+            vm.expectEmit(address(etherFiAdminInstance));
+            emit EtherFiAdmin.MaxValidatorFundingAmountPerDayUpdated(caps[i]);
+            vm.prank(alice);
+            etherFiAdminInstance.updateMaxValidatorFundingAmountPerDay(caps[i]);
+            assertEq(etherFiAdminInstance.maxValidatorFundingAmountPerDay(), caps[i]);
+        }
     }
 }

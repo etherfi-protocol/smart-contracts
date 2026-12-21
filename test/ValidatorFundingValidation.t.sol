@@ -6,9 +6,7 @@ import "@etherfi/oracle/EtherFiAdmin.sol";
 
 /// Exposes EtherFiAdmin's report funding check so it can be fuzzed with any elapsed time and cap.
 contract EtherFiAdminFundingHarness is EtherFiAdmin {
-    constructor(ConstructorAddresses memory addrs, uint256 maxAcceptableCap)
-        EtherFiAdmin(addrs, 10_000, 1_000, 7200, 100_000 ether, maxAcceptableCap, 1000)
-    {}
+    constructor(ConstructorAddresses memory addrs) EtherFiAdmin(addrs, 10_000, 1_000, 7200, 100_000 ether, 1000) {}
 
     function validateValidatorApprovals(IEtherFiOracle.OracleReport calldata report, uint256 elapsedTime)
         external
@@ -37,6 +35,7 @@ contract RoleRegistryTimelockStub {
 contract ValidatorFundingValidationTest is Test {
     EtherFiAdminFundingHarness internal harness;
 
+    // Largest cap the fuzz tests draw; the contract itself accepts any cap.
     uint256 internal constant MAX_ACCEPTABLE_CAP = 1_000_000 ether;
     string internal constant ERR_LENGTH = "EtherFiAdmin: validator funding amounts length mismatch";
     string internal constant ERR_LEGACY = "EtherFiAdmin: validator id is not a pubkey hash";
@@ -55,7 +54,7 @@ contract ValidatorFundingValidationTest is Test {
             roleRegistry: address(new RoleRegistryTimelockStub()),
             priorityWithdrawalQueue: address(0x1008)
         });
-        harness = new EtherFiAdminFundingHarness(addrs, MAX_ACCEPTABLE_CAP);
+        harness = new EtherFiAdminFundingHarness(addrs);
     }
 
     //--------------------------------------------------------------------------------------
@@ -263,14 +262,12 @@ contract ValidatorFundingValidationTest is Test {
         assertEq(err, ERR_LEGACY);
     }
 
-    function testFuzz_capSetterBound(uint256 cap) public {
-        if (cap > MAX_ACCEPTABLE_CAP) {
-            vm.expectRevert(EtherFiAdmin.InvalidMaxValidatorFundingAmountPerDay.selector);
-            harness.updateMaxValidatorFundingAmountPerDay(cap);
-        } else {
-            harness.updateMaxValidatorFundingAmountPerDay(cap);
-            assertEq(harness.maxValidatorFundingAmountPerDay(), cap);
-        }
+    /// Any cap is accepted, 0 included, and the update is announced.
+    function testFuzz_capSetterAcceptsAnyValue(uint256 cap) public {
+        vm.expectEmit(address(harness));
+        emit EtherFiAdmin.MaxValidatorFundingAmountPerDayUpdated(cap);
+        harness.updateMaxValidatorFundingAmountPerDay(cap);
+        assertEq(harness.maxValidatorFundingAmountPerDay(), cap);
     }
 
     //--------------------------------------------------------------------------------------

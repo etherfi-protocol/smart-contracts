@@ -275,7 +275,7 @@ contract PreludeTest is Test, ArrayTestHelper {
 
         // remaining deposit up to the requested size
         IStakingManager.ValidatorFunding[] memory fundings = toFundings(pubkey, params.validatorSize - 1 ether);
-        vm.prank(admin);
+        vm.prank(LiquidityPool(payable(address(liquidityPool))).etherFiAdminContract());
         liquidityPool.fundValidators(fundings);
 
         if (params.withdrawable) {
@@ -633,7 +633,7 @@ contract PreludeTest is Test, ArrayTestHelper {
         liquidityPool.batchCreateBeaconValidators(toArray(initialDepositData), bidIds, etherFiNode);
 
         IStakingManager.ValidatorFunding[] memory fundings = toFundings(pubkey, 31 ether);
-        vm.prank(admin);
+        vm.prank(LiquidityPool(payable(address(liquidityPool))).etherFiAdminContract());
         liquidityPool.fundValidators(fundings);
     }
 

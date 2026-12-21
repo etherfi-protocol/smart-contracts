@@ -183,7 +183,7 @@ contract OracleFundingE2ETest is PodLessValidatorFlowsIntegrationTest {
         uint256 drained = 0;
         for (uint256 i = 0; i < k; i++) drained += drain[i].amount;
         drain[k - 1].amount += excess - drained;
-        vm.prank(ADMIN_EOA);
+        vm.prank(address(etherFiAdminInstance));
         liquidityPoolInstance.fundValidators(drain);
         assertEq(_freeLpEthGwei(), 100 ether, "LP holds 100 ETH of free liquidity");
 
@@ -237,7 +237,7 @@ contract OracleFundingE2ETest is PodLessValidatorFlowsIntegrationTest {
             drain[i] = IStakingManager.ValidatorFunding({publicKey: sink.pubkey, amount: a});
             left -= a;
         }
-        vm.prank(ADMIN_EOA);
+        vm.prank(address(etherFiAdminInstance));
         liquidityPoolInstance.fundValidators(drain);
         assertEq(_freeLpEthGwei(), 10 ether, "LP holds 10 ETH");
 

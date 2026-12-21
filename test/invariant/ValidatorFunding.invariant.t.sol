@@ -8,7 +8,7 @@ import "./handlers/ValidatorFundingHandler.sol";
 ///         amounts, approval tasks, LiquidityPool.fundValidators and StakingManager.fundValidators.
 ///
 ///         The handler mixes valid and invalid reports, honest and tampered task execution,
-///         invalidation, the direct oracle-ops path, pause, cap changes and batch-size changes.
+///         invalidation, direct oracle-ops calls (which must revert), pause, cap changes and batch-size changes.
 ///         Six pubkeys are linked (three to nodes with a pod, three pod-less) and two hash-valid
 ///         pubkeys are never linked.
 ///
@@ -94,6 +94,10 @@ contract ValidatorFundingInvariantTest is ValidatorFundingFixture {
         assertFalse(handler.validityMismatch(), "report acceptance differs from the reference model");
     }
 
+    function invariant_onlyEtherFiAdminFunds() public view {
+        assertEq(handler.directFunded(), 0, "a direct LiquidityPool.fundValidators call succeeded");
+    }
+
     function invariant_noUnexpectedOutcome() public view {
         assertFalse(handler.unexpectedFailure(), "a call that should succeed failed, or one that should fail succeeded");
     }
@@ -103,7 +107,7 @@ contract ValidatorFundingInvariantTest is ValidatorFundingFixture {
         console2.log("reports rejected", handler.reportsRejected());
         console2.log("tasks executed", handler.tasksExecuted());
         console2.log("tampered rejected", handler.tamperedRejected());
-        console2.log("direct fundings", handler.directFunded());
+        console2.log("direct fundings (must be 0)", handler.directFunded());
     }
 
     /// The handler can build an accepted report and execute its task honestly. If report or task
@@ -120,6 +124,6 @@ contract ValidatorFundingInvariantTest is ValidatorFundingFixture {
         assertGt(handler.tasksExecuted(), 0, "no honest task executed");
         assertFalse(handler.unexpectedFailure());
         handler.directFund(7, 2);
-        assertFalse(handler.unexpectedFailure());
+        assertEq(handler.directFunded(), 0);
     }
 }

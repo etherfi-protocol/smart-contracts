@@ -546,7 +546,7 @@ contract ValidatorFundingTasksTest is ValidatorFundingFixture {
         vm.prank(alice);
         vm.expectRevert(paused);
         etherFiAdminInstance.executeValidatorApprovalTask(reportHash, ids, amounts, pks);
-        vm.prank(alice);
+        vm.prank(address(etherFiAdminInstance));
         vm.expectRevert(paused);
         liquidityPoolInstance.fundValidators(_fundings(pks, amounts));
         (bool completed,) = etherFiAdminInstance.validatorApprovalTaskStatus(_taskHash(reportHash, ids, amounts));
@@ -558,19 +558,25 @@ contract ValidatorFundingTasksTest is ValidatorFundingFixture {
         etherFiAdminInstance.executeValidatorApprovalTask(reportHash, ids, amounts, pks);
     }
 
-    function test_lpFundAccessControl() public {
+    /// Only EtherFiAdmin may call LiquidityPool.fundValidators: an ORACLE_OPERATIONS_ROLE holder
+    /// (alice), the owner and an arbitrary address all revert.
+    function test_lpFundOnlyEtherFiAdmin() public {
         (, bytes[] memory pks,) = _validators(1, 23);
         _fundLp(100 ether);
-        vm.prank(chad);
-        vm.expectRevert(RoleRegistry.OnlyOracleOperations.selector);
-        liquidityPoolInstance.fundValidators(_fundings(pks, _filled(1, 31 ether)));
+        assertTrue(roleRegistryInstance.hasRole(roleRegistryInstance.ORACLE_OPERATIONS_ROLE(), alice));
+        address[3] memory callers = [alice, owner, chad];
+        for (uint256 i = 0; i < callers.length; i++) {
+            vm.prank(callers[i]);
+            vm.expectRevert(LiquidityPool.IncorrectCaller.selector);
+            liquidityPoolInstance.fundValidators(_fundings(pks, _filled(1, 31 ether)));
+        }
     }
 
     function test_lpEmptyFundingsIsNoop() public {
         _fundLp(100 ether);
         uint256 inLp = liquidityPoolInstance.totalValueInLp();
         uint256 outLp = liquidityPoolInstance.totalValueOutOfLp();
-        vm.prank(alice);
+        vm.prank(address(etherFiAdminInstance));
         liquidityPoolInstance.fundValidators(new IStakingManager.ValidatorFunding[](0));
         assertEq(liquidityPoolInstance.totalValueInLp(), inLp);
         assertEq(liquidityPoolInstance.totalValueOutOfLp(), outLp);
@@ -590,7 +596,7 @@ contract ValidatorFundingTasksTest is ValidatorFundingFixture {
         _fundLp(amount);
 
         vm.recordLogs();
-        vm.prank(alice);
+        vm.prank(address(etherFiAdminInstance));
         liquidityPoolInstance.fundValidators(_fundings(pks, _filled(1, amount)));
         Deposit[] memory d = _depositsFrom(vm.getRecordedLogs());
         assertEq(d.length, 1);
@@ -604,12 +610,12 @@ contract ValidatorFundingTasksTest is ValidatorFundingFixture {
         _fundLp(100 ether);
         bytes[] memory pks = new bytes[](1);
         pks[0] = _pubkey(30);
-        vm.prank(alice);
+        vm.prank(address(etherFiAdminInstance));
         vm.expectRevert(IStakingManager.UnlinkedPubkey.selector);
         liquidityPoolInstance.fundValidators(_fundings(pks, _filled(1, 31 ether)));
 
         pks[0] = new bytes(47);
-        vm.prank(alice);
+        vm.prank(address(etherFiAdminInstance));
         vm.expectRevert(IStakingManager.InvalidPubKeyLength.selector);
         liquidityPoolInstance.fundValidators(_fundings(pks, _filled(1, 31 ether)));
     }
@@ -620,7 +626,7 @@ contract ValidatorFundingTasksTest is ValidatorFundingFixture {
         uint256 amount = bound(gweiAmount, 0, 2100 ether / 1 gwei) * 1 gwei + (extraWei ? 1 : 0);
         _fundLp(2101 ether);
         bool legal = amount >= 1 ether && amount <= 2048 ether && amount % 1 gwei == 0;
-        vm.prank(alice);
+        vm.prank(address(etherFiAdminInstance));
         if (!legal) vm.expectRevert(IStakingManager.InvalidFundingAmount.selector);
         liquidityPoolInstance.fundValidators(_fundings(pks, _filled(1, amount)));
     }
@@ -645,7 +651,7 @@ contract ValidatorFundingTasksTest is ValidatorFundingFixture {
         (amounts[0], amounts[1], amounts[2]) = (1 ether, 31 ether, 2048 ether);
         _fundLp(3000 ether);
         vm.recordLogs();
-        vm.prank(alice);
+        vm.prank(address(etherFiAdminInstance));
         liquidityPoolInstance.fundValidators(_fundings(pks, amounts));
         Vm.Log[] memory logs = vm.getRecordedLogs();
         bytes32 confirmedTopic = keccak256("validatorConfirmed(bytes32,address,address,bytes)");
@@ -690,6 +696,84 @@ contract ValidatorFundingTasksTest is ValidatorFundingFixture {
         vm.prank(alice);
         vm.expectRevert(EtherFiAdmin.TaskDoesNotExist.selector);
         etherFiAdminInstance.invalidateValidatorApprovalTask(reportHash, ids, amounts);
+    }
+
+    function _storeLegacyTask(bytes32 reportHash, uint256[] memory ids, bool completed) internal returns (bytes32 legacyHash) {
+        legacyHash = keccak256(abi.encode(reportHash, ids));
+        uint256 packed = (uint256(1) << 8) | (completed ? 1 : 0); // exists at byte 1, completed at byte 0
+        vm.store(address(etherFiAdminInstance), keccak256(abi.encode(legacyHash, uint256(211))), bytes32(packed));
+    }
+
+    function test_invalidateLegacyTask_clearsItAndEmits() public {
+        (uint256[] memory ids,,) = _validators(2, 42);
+        bytes32 reportHash = keccak256("old report");
+        bytes32 legacyHash = _storeLegacyTask(reportHash, ids, false);
+
+        vm.expectEmit(address(etherFiAdminInstance));
+        emit EtherFiAdmin.ValidatorApprovalTaskInvalidated(legacyHash, reportHash, ids);
+        vm.prank(alice);
+        etherFiAdminInstance.invalidateLegacyValidatorApprovalTask(reportHash, ids);
+        (bool completed, bool exists) = etherFiAdminInstance.validatorApprovalTaskStatus(legacyHash);
+        assertFalse(exists || completed);
+
+        vm.prank(alice);
+        vm.expectRevert(EtherFiAdmin.TaskDoesNotExist.selector);
+        etherFiAdminInstance.invalidateLegacyValidatorApprovalTask(reportHash, ids);
+    }
+
+    function test_invalidateLegacyTask_rejectsCompletedTask() public {
+        (uint256[] memory ids,,) = _validators(1, 43);
+        bytes32 reportHash = keccak256("old report");
+        _storeLegacyTask(reportHash, ids, true);
+        vm.prank(alice);
+        vm.expectRevert(EtherFiAdmin.TaskAlreadyCompleted.selector);
+        etherFiAdminInstance.invalidateLegacyValidatorApprovalTask(reportHash, ids);
+    }
+
+    /// A current-format task is stored under a hash that includes the amounts, so the legacy
+    /// path can't reach it.
+    function test_invalidateLegacyTask_cannotReachCurrentFormatTask() public {
+        (uint256[] memory ids,,) = _validators(1, 44);
+        uint256[] memory amounts = _filled(1, 31 ether);
+        _fundLp(100 ether);
+        bytes32 reportHash = _publishAndExecute(_fundingReport(ids, amounts));
+        vm.prank(alice);
+        vm.expectRevert(EtherFiAdmin.TaskDoesNotExist.selector);
+        etherFiAdminInstance.invalidateLegacyValidatorApprovalTask(reportHash, ids);
+        (, bool exists) = etherFiAdminInstance.validatorApprovalTaskStatus(_taskHash(reportHash, ids, amounts));
+        assertTrue(exists);
+    }
+
+    function test_invalidateLegacyTask_onlyOperatingMultisig() public {
+        (uint256[] memory ids,,) = _validators(1, 45);
+        bytes32 reportHash = keccak256("old report");
+        _storeLegacyTask(reportHash, ids, false);
+        vm.prank(makeAddr("notTheMultisig"));
+        vm.expectRevert(RoleRegistry.OnlyOperatingMultisig.selector);
+        etherFiAdminInstance.invalidateLegacyValidatorApprovalTask(reportHash, ids);
+    }
+
+    /// The upgrade calls initializeValidatorFunding; it reverts while a published report waits
+    /// for executeTasks, succeeds once it is handled, and runs only once.
+    function test_initializeValidatorFunding_blocksWhileReportInFlight() public {
+        address upgrader = roleRegistryInstance.owner();
+        IEtherFiOracle.OracleReport memory report = _emptyOracleReport();
+        _publish(report);
+
+        vm.prank(upgrader);
+        vm.expectRevert(EtherFiAdmin.ReportInFlight.selector);
+        etherFiAdminInstance.initializeValidatorFunding();
+
+        etherFiAdminInstance.executeTasks(report);
+        vm.prank(makeAddr("notTheUpgradeTimelock"));
+        vm.expectRevert(RoleRegistry.OnlyUpgradeTimelock.selector);
+        etherFiAdminInstance.initializeValidatorFunding();
+
+        vm.prank(upgrader);
+        etherFiAdminInstance.initializeValidatorFunding();
+        vm.prank(upgrader);
+        vm.expectRevert("Initializable: contract is already initialized");
+        etherFiAdminInstance.initializeValidatorFunding();
     }
 
     /// The cap is 0 right after the upgrade: empty reports pass, any funding fails the report.

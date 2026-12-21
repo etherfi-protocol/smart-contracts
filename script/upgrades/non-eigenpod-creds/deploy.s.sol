@@ -42,8 +42,6 @@ contract DeployNonEigenPodCreds is Script, Deployed, Utils {
     uint256 public constant ADMIN_MAX_VALIDATOR_TASK_BATCH_SIZE = 100;
     uint256 public constant ADMIN_STALE_ORACLE_REPORT_BLOCK_WINDOW = 100_800;
     uint256 public constant ADMIN_MAX_FINALIZED_WITHDRAWAL_PER_DAY = 150_000 ether;
-    // Highest daily validator funding cap, in wei (was a validator count of 100 before PR 509).
-    uint256 public constant ADMIN_MAX_ACCEPTABLE_VALIDATOR_FUNDING_PER_DAY = 150_000 ether;
     uint256 public constant ADMIN_MAX_REQUESTS_TO_FINALIZE_PER_REPORT = 3500;
 
     address public etherFiNodesManagerImpl;
@@ -112,7 +110,6 @@ contract DeployNonEigenPodCreds is Script, Deployed, Utils {
                 ADMIN_MAX_VALIDATOR_TASK_BATCH_SIZE,
                 ADMIN_STALE_ORACLE_REPORT_BLOCK_WINDOW,
                 ADMIN_MAX_FINALIZED_WITHDRAWAL_PER_DAY,
-                ADMIN_MAX_ACCEPTABLE_VALIDATOR_FUNDING_PER_DAY,
                 ADMIN_MAX_REQUESTS_TO_FINALIZE_PER_REPORT
             );
             bytes memory bytecode = abi.encodePacked(type(EtherFiAdmin).creationCode, constructorArgs);

@@ -193,7 +193,7 @@ contract NonEigenPodCredsTransactions is DeployNonEigenPodCreds {
     }
 
     function _etherFiAdminImmutableSelectors() internal pure returns (bytes4[] memory s) {
-        // maxAcceptableValidatorFundingAmountPerDay is left out: the live impl before PR 509 lacks it.
+        // maxAcceptableNumValidatorsToApprovePerDay is left out: PR 509 removed it.
         s = new bytes4[](13);
         s[0] = bytes4(keccak256("etherFiOracle()"));
         s[1] = bytes4(keccak256("stakingManager()"));
@@ -341,7 +341,7 @@ contract NonEigenPodCredsTransactions is DeployNonEigenPodCreds {
 
         IStakingManager.ValidatorFunding[] memory fundings = new IStakingManager.ValidatorFunding[](1);
         fundings[0] = IStakingManager.ValidatorFunding({publicKey: pubkey, amount: 31 ether});
-        vm.prank(ADMIN_EOA);
+        vm.prank(ETHERFI_ADMIN);
         liquidityPool.fundValidators(fundings);
 
         console2.log("[OK] pod-less validator spun up on node", node);
