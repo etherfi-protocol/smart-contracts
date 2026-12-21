@@ -211,7 +211,11 @@ contract StakingManager is
             bytes32 depositDataRoot = generateDepositDataRoot(fundings[i].publicKey, signature, withdrawalCredentials, amount);
             depositContractEth2.deposit{value: amount}(fundings[i].publicKey, withdrawalCredentials, signature, depositDataRoot);
 
+            // Emitted after the deposit on purpose: off-chain ledgers pair each event with the
+            // DepositEvent just before it. The only external call is the beacon deposit contract.
+            // forge-lint: disable-next-line(reentrancy-events)
             emit validatorConfirmed(pubkeyHash, liquidityPool, liquidityPool, fundings[i].publicKey);
+            // forge-lint: disable-next-line(reentrancy-events)
             emit ValidatorFunded(pubkeyHash, amount);
         }
 
