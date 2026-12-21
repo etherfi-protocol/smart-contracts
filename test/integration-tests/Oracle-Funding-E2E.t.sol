@@ -94,10 +94,8 @@ contract OracleFundingE2ETest is PodLessValidatorFlowsIntegrationTest {
         _warpToReportableSlot();
 
         uint256[] memory ids = new uint256[](vals.length);
-        bytes[] memory pubkeys = new bytes[](vals.length);
         for (uint256 i = 0; i < vals.length; i++) {
             ids[i] = _id(vals[i]);
-            pubkeys[i] = vals[i].pubkey;
         }
         IEtherFiOracle.OracleReport memory report = _buildReport(ids);
         report.validatorFundingAmounts = amounts;
@@ -105,17 +103,39 @@ contract OracleFundingE2ETest is PodLessValidatorFlowsIntegrationTest {
         _warpPastReportWait();
         assertTrue(etherFiAdminInstance.canExecuteTasks(report), "report passes EtherFiAdmin validation");
 
-        vm.prank(ADMIN_EOA);
-        etherFiAdminInstance.executeTasks(report);
-
         vm.recordLogs();
         vm.prank(ADMIN_EOA);
-        etherFiAdminInstance.executeValidatorApprovalTask(reportHash, ids, amounts, pubkeys);
-        _assertDeposits(vals, amounts, vm.getRecordedLogs());
+        etherFiAdminInstance.executeTasks(report);
+        Vm.Log[] memory created = vm.getRecordedLogs();
 
-        bytes32 taskHash = keccak256(abi.encode(reportHash, ids, amounts));
-        (bool completed, bool exists) = etherFiAdminInstance.validatorApprovalTaskStatus(taskHash);
-        assertTrue(exists && completed, "approval task completed");
+        vm.recordLogs();
+        uint256 covered = _executeCreatedTasks(reportHash, created, vals);
+        assertEq(covered, vals.length, "the report's tasks cover every validator");
+        _assertDeposits(vals, amounts, vm.getRecordedLogs());
+    }
+
+    /// @dev Runs every approval task the report created, in report order, as the executor does.
+    ///      EtherFiAdmin splits a report into tasks of validatorTaskBatchSize validators each.
+    function _executeCreatedTasks(bytes32 reportHash, Vm.Log[] memory logs, Validator[] memory vals)
+        internal
+        returns (uint256 covered)
+    {
+        bytes32 createdSig = keccak256("ValidatorApprovalTaskCreated(bytes32,bytes32,uint256[],uint256[])");
+        for (uint256 i = 0; i < logs.length; i++) {
+            if (logs[i].emitter != address(etherFiAdminInstance) || logs[i].topics[0] != createdSig) continue;
+            if (logs[i].topics[2] != reportHash) continue;
+            (uint256[] memory ids, uint256[] memory amounts) = abi.decode(logs[i].data, (uint256[], uint256[]));
+            bytes[] memory pubkeys = new bytes[](ids.length);
+            for (uint256 j = 0; j < ids.length; j++) {
+                assertEq(ids[j], _id(vals[covered + j]), "tasks follow report order");
+                pubkeys[j] = vals[covered + j].pubkey;
+            }
+            vm.prank(ADMIN_EOA);
+            etherFiAdminInstance.executeValidatorApprovalTask(reportHash, ids, amounts, pubkeys);
+            (bool completed, bool exists) = etherFiAdminInstance.validatorApprovalTaskStatus(logs[i].topics[1]);
+            assertTrue(exists && completed, "approval task completed");
+            covered += ids.length;
+        }
     }
 
     /// @dev One DepositEvent per funding, in order: our pubkey, the node's credentials, the amount.
@@ -185,6 +205,27 @@ contract OracleFundingE2ETest is PodLessValidatorFlowsIntegrationTest {
         _assertMoved(before, 2049 ether);
     }
 
+    /// @dev A report longer than validatorTaskBatchSize becomes several tasks; running each
+    ///      one funds every validator exactly once with its own amount.
+    function test_oracleFundsAReportSplitAcrossTasks() public {
+        vm.prank(owner);
+        etherFiAdminInstance.setValidatorTaskBatchSize(2);
+
+        Validator[] memory vals = new Validator[](5);
+        uint256[] memory amounts = new uint256[](5);
+        uint256 total = 0;
+        for (uint256 i = 0; i < 5; i++) {
+            vals[i] = _oneEthValidator(i % 2 == 0);
+            amounts[i] = (i + 1) * 31 ether;
+            total += amounts[i];
+        }
+        _ensureFreeLpEth(total);
+
+        Balances memory before = _snapshot();
+        _oracleFunds(vals, amounts);
+        _assertMoved(before, total);
+    }
+
     /// @dev Your example: the LP holds 100 ETH of free liquidity, the oracle sends all of it to
     ///      one validator it picks, and the LP is left with only sub-gwei dust.
     function test_lpWith100EthFreeFundsAllOfItToOneValidator() public {
@@ -252,13 +293,18 @@ contract OracleFundingE2ETest is PodLessValidatorFlowsIntegrationTest {
         Validator memory v = _oneEthValidator(false);
         // fund all but 10 ETH elsewhere first, then ask the oracle path for 11 ETH
         Validator memory sink = _oneEthValidator(true);
+        _ensureFreeLpEth(11 ether); // so the drain itself is at least 1 ETH
         uint256 drainAmount = _freeLpEthGwei() - 10 ether;
-        IStakingManager.ValidatorFunding[] memory drain = new IStakingManager.ValidatorFunding[]((drainAmount + 2048 ether - 1) / 2048 ether);
-        uint256 left = drainAmount;
-        for (uint256 i = 0; i < drain.length; i++) {
-            uint256 a = left > 2048 ether ? 2048 ether : left;
+        // Equal gwei-aligned chunks of at most 2047 ETH, so the last one can take the few gwei
+        // of rounding remainder and stay under 2048 ETH. With two or more chunks each is over
+        // 1023 ETH, so none falls under the 1 ETH minimum.
+        uint256 n = (drainAmount + 2047 ether - 1) / 2047 ether;
+        IStakingManager.ValidatorFunding[] memory drain = new IStakingManager.ValidatorFunding[](n);
+        uint256 share = drainAmount / n;
+        share -= share % 1 gwei;
+        for (uint256 i = 0; i < n; i++) {
+            uint256 a = i == n - 1 ? drainAmount - share * (n - 1) : share;
             drain[i] = IStakingManager.ValidatorFunding({publicKey: sink.pubkey, amount: a});
-            left -= a;
         }
         vm.prank(address(etherFiAdminInstance));
         liquidityPoolInstance.fundValidators(drain);
