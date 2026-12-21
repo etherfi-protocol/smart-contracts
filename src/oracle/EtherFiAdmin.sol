@@ -56,10 +56,6 @@ contract EtherFiAdmin is Initializable, DeprecatedOZOwnable, UUPSUpgradeable, Ro
 
     uint256 public maxValidatorFundingAmountPerDay;
 
-    // Bounds on the constructor's funding ceiling: one StakingManager.MAX_VALIDATOR_SIZE_WEI deposit, and 1M ETH.
-    uint256 internal constant MIN_ACCEPTABLE_VALIDATOR_FUNDING_PER_DAY = 2048 ether;
-    uint256 internal constant MAX_ACCEPTABLE_VALIDATOR_FUNDING_PER_DAY = 1_000_000 ether;
-
     //--------------------------------------------------------------------------------------
     //---------------------------------  IMMUTABLES  --------------------------------------
     //--------------------------------------------------------------------------------------
@@ -75,7 +71,6 @@ contract EtherFiAdmin is Initializable, DeprecatedOZOwnable, UUPSUpgradeable, Ro
     uint256 public immutable maxValidatorTaskBatchSize;
     uint256 public immutable maxNumberOfRequestsToFinalizePerReport;
     uint256 public immutable maxAcceptableFinalizedWithdrawalAmountPerDay;
-    uint256 public immutable maxAcceptableValidatorFundingAmountPerDay;
     uint256 public immutable staleOracleReportBlockWindow;
 
     //--------------------------------------------------------------------------------------
@@ -101,6 +96,7 @@ contract EtherFiAdmin is Initializable, DeprecatedOZOwnable, UUPSUpgradeable, Ro
     //-------------------------------------  EVENTS  ---------------------------------------
     //--------------------------------------------------------------------------------------
     event MaxNegativeRebaseBpsUpdated(uint256 bps);
+    event MaxValidatorFundingAmountPerDayUpdated(uint256 amount);
     event AdminOperationsExecuted(address indexed _address, bytes32 indexed _reportHash);
     event ValidatorApprovalTaskCreated(bytes32 indexed _taskHash, bytes32 indexed _reportHash, uint256[] _validators, uint256[] _amounts);
     event ValidatorApprovalTaskCompleted(bytes32 indexed _taskHash, bytes32 indexed _reportHash, uint256[] _validators);
@@ -112,7 +108,7 @@ contract EtherFiAdmin is Initializable, DeprecatedOZOwnable, UUPSUpgradeable, Ro
     error InvalidMaxAcceptableFinalizedWithdrawalAmount();
     error InvalidMaxNumberOfRequestsToFinalizePerReport();
     error InvalidMaxFinalizedWithdrawalAmountPerDay();
-    error InvalidMaxValidatorFundingAmountPerDay();
+    error ReportInFlight();
     error PubkeyDoesNotMatchValidatorId();
     error InvalidAcceptableRebaseApr();
     error InvalidMaxNegativeRebaseBps();
@@ -139,7 +135,6 @@ contract EtherFiAdmin is Initializable, DeprecatedOZOwnable, UUPSUpgradeable, Ro
      * @param _maxValidatorTaskBatchSize The maximum validator task batch size
      * @param _staleOracleReportBlockWindow The stale oracle report block window
      * @param _maxAcceptableFinalizedWithdrawalAmountPerDay The maximum acceptable finalized withdrawal amount per day
-     * @param _maxAcceptableValidatorFundingAmountPerDay The highest value maxValidatorFundingAmountPerDay can be set to, in wei
      * @param _maxNumberOfRequestsToFinalizePerReport The maximum number of requests to finalize per report
      * @custom:oz-upgrades-unsafe-allow constructor
      */
@@ -149,7 +144,6 @@ contract EtherFiAdmin is Initializable, DeprecatedOZOwnable, UUPSUpgradeable, Ro
         uint256 _maxValidatorTaskBatchSize,
         uint256 _staleOracleReportBlockWindow,
         uint256 _maxAcceptableFinalizedWithdrawalAmountPerDay,
-        uint256 _maxAcceptableValidatorFundingAmountPerDay,
         uint256 _maxNumberOfRequestsToFinalizePerReport
     ) RolesLibrary(_constructorAddresses.roleRegistry) {
         if (_maxAcceptableRebaseAprInBps <= 0 || _maxAcceptableRebaseAprInBps > int256(BASIS_POINTS_DENOMINATOR)) revert InvalidMaxAcceptableRebaseApr();
@@ -157,8 +151,6 @@ contract EtherFiAdmin is Initializable, DeprecatedOZOwnable, UUPSUpgradeable, Ro
         if (_staleOracleReportBlockWindow == 0) revert InvalidStaleOracleReportBlockWindow();
         if (_maxAcceptableFinalizedWithdrawalAmountPerDay == 0) revert InvalidMaxAcceptableFinalizedWithdrawalAmount();
         if (_maxNumberOfRequestsToFinalizePerReport == 0) revert InvalidMaxNumberOfRequestsToFinalizePerReport();
-        // Below one max-size deposit, or above ~40% of TVL, the value is in the wrong unit (e.g. a validator count).
-        if (_maxAcceptableValidatorFundingAmountPerDay < MIN_ACCEPTABLE_VALIDATOR_FUNDING_PER_DAY || _maxAcceptableValidatorFundingAmountPerDay > MAX_ACCEPTABLE_VALIDATOR_FUNDING_PER_DAY) revert InvalidMaxValidatorFundingAmountPerDay();
 
         etherFiOracle = IEtherFiOracle(_constructorAddresses.etherFiOracle);
         stakingManager = IStakingManager(_constructorAddresses.stakingManager);
@@ -172,7 +164,6 @@ contract EtherFiAdmin is Initializable, DeprecatedOZOwnable, UUPSUpgradeable, Ro
         maxValidatorTaskBatchSize = _maxValidatorTaskBatchSize;
         staleOracleReportBlockWindow = _staleOracleReportBlockWindow;
         maxAcceptableFinalizedWithdrawalAmountPerDay = _maxAcceptableFinalizedWithdrawalAmountPerDay;
-        maxAcceptableValidatorFundingAmountPerDay = _maxAcceptableValidatorFundingAmountPerDay;
         maxNumberOfRequestsToFinalizePerReport = _maxNumberOfRequestsToFinalizePerReport;
 
         _disableInitializers();
@@ -194,6 +185,17 @@ contract EtherFiAdmin is Initializable, DeprecatedOZOwnable, UUPSUpgradeable, Ro
 
         acceptableRebaseAprInBps = _acceptableRebaseAprInBps;
         postReportWaitTimeInSlots = _postReportWaitTimeInSlots;
+    }
+
+    /**
+     * @notice Runs once, inside the upgrade that adds per-validator funding amounts
+     * @dev The report hash now covers the funding amounts, so a report that reached consensus
+     *      under the old hash could be neither executed nor unpublished after the upgrade, and the
+     *      oracle would stop. Called through upgradeToAndCall, this reverts the whole upgrade
+     *      while a published report is still waiting for executeTasks; retry once it is handled.
+     */
+    function initializeValidatorFunding() external reinitializer(2) onlyUpgradeTimelock {
+        if (etherFiOracle.lastPublishedReportRefSlot() != lastHandledReportRefSlot) revert ReportInFlight();
     }
 
     //--------------------------------------------------------------------------------------
@@ -219,11 +221,11 @@ contract EtherFiAdmin is Initializable, DeprecatedOZOwnable, UUPSUpgradeable, Ro
 
     /**
      * @notice Update the most ETH a report may send to validators, scaled to one day
-     * @param _maxValidatorFundingAmountPerDay The cap in wei
+     * @param _maxValidatorFundingAmountPerDay The cap in wei; 0 disables funding
      */
     function updateMaxValidatorFundingAmountPerDay(uint256 _maxValidatorFundingAmountPerDay) external onlyOperatingTimelock {
-        if (_maxValidatorFundingAmountPerDay > maxAcceptableValidatorFundingAmountPerDay) revert InvalidMaxValidatorFundingAmountPerDay();
         maxValidatorFundingAmountPerDay = _maxValidatorFundingAmountPerDay;
+        emit MaxValidatorFundingAmountPerDayUpdated(_maxValidatorFundingAmountPerDay);
     }
 
     /**
@@ -264,6 +266,22 @@ contract EtherFiAdmin is Initializable, DeprecatedOZOwnable, UUPSUpgradeable, Ro
      */
     function invalidateValidatorApprovalTask(bytes32 _reportHash, uint256[] calldata _validators, uint256[] calldata _amounts) external onlyOperatingMultisig {
         bytes32 taskHash = keccak256(abi.encode(_reportHash, _validators, _amounts));
+        if (!validatorApprovalTaskStatus[taskHash].exists) revert TaskDoesNotExist();
+        if (validatorApprovalTaskStatus[taskHash].completed) revert TaskAlreadyCompleted();
+        validatorApprovalTaskStatus[taskHash].exists = false;
+        emit ValidatorApprovalTaskInvalidated(taskHash, _reportHash, _validators);
+    }
+
+    /**
+     * @notice Invalidate an approval task created before per-validator funding amounts
+     * @param _reportHash The hash of the report
+     * @param _validators The validators of the task
+     * @dev Such a task was stored under keccak256(abi.encode(reportHash, validators)), which the
+     *      current execute and invalidate paths can't reach. This clears it so monitoring can
+     *      close it out by its task hash.
+     */
+    function invalidateLegacyValidatorApprovalTask(bytes32 _reportHash, uint256[] calldata _validators) external onlyOperatingMultisig {
+        bytes32 taskHash = keccak256(abi.encode(_reportHash, _validators));
         if (!validatorApprovalTaskStatus[taskHash].exists) revert TaskDoesNotExist();
         if (validatorApprovalTaskStatus[taskHash].completed) revert TaskAlreadyCompleted();
         validatorApprovalTaskStatus[taskHash].exists = false;
