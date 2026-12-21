@@ -385,7 +385,7 @@ contract UpgradeStorageIntegrityTest is Test, SecurityUpgradesConstants {
         // down the live pauser address, grant the role to this test via
         // RoleRegistry's owner/DEFAULT_ADMIN.
         address roleReg = address(wrn.roleRegistry());
-        bytes32 pauserRole = wrn.roleRegistry().OPERATION_MULTISIG_ROLE();
+        bytes32 pauserRole = wrn.roleRegistry().SUPER_GUARDIAN_ROLE();
         address roleRegOwner = IOwnableRead(roleReg).owner();
         vm.startPrank(roleRegOwner);
         (bool granted,) = roleReg.call(

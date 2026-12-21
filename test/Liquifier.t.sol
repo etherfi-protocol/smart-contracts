@@ -471,15 +471,21 @@ contract LiquifierTest is TestSetup {
         liquifierInstance.pause();
         vm.stopPrank();
 
-        // grant OPERATION_MULTISIG_ROLE (consolidated admin/pauser) to bob
+        // the operating multisig can no longer pause; pause and unpause are super guardian only
+        address multisig = makeAddr("multisig");
         vm.startPrank(roleRegistryInstance.owner());
-        roleRegistryInstance.grantRole(roleRegistryInstance.OPERATION_MULTISIG_ROLE(), bob);
+        roleRegistryInstance.grantRole(roleRegistryInstance.OPERATION_MULTISIG_ROLE(), multisig);
+        roleRegistryInstance.grantRole(roleRegistryInstance.SUPER_GUARDIAN_ROLE(), bob);
         vm.stopPrank();
+        vm.prank(multisig);
+        vm.expectRevert(RoleRegistry.OnlySuperGuardian.selector);
+        liquifierInstance.pause();
 
         vm.prank(bob);
         liquifierInstance.pause();
+        assertTrue(liquifierInstance.paused());
 
-        // bob can also unpause now (consolidated into a single admin role).
+        // the super guardian also unpauses
         vm.prank(bob);
         liquifierInstance.unpause();
     }

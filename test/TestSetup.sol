@@ -616,6 +616,19 @@ contract TestSetup is Test, ContractCodeChecker, DepositDataGeneration {
         vm.prank(roleRegistryInstance.owner());
         liquidityPoolInstance.upgradeTo(newLpImpl);
 
+        // The upgraded LP's requestWithdraw returns uint256[]; the live WeETHWithdrawAdapter still decodes a
+        // single uint256, so it is upgraded alongside the pool, as in the real batch. Done before the
+        // RoleRegistry swap: at older pinned blocks the live adapter authorizes through onlyProtocolUpgrader.
+        address newWeEthWithdrawAdapterImpl = address(new WeETHWithdrawAdapter(
+            address(weEthInstance),
+            address(eETHInstance),
+            address(liquidityPoolInstance),
+            address(roleRegistryInstance),
+            address(blacklisterInstance)
+        ));
+        vm.prank(roleRegistryInstance.owner());
+        WeETHWithdrawAdapter(address(weEthWithdrawAdapterInstance)).upgradeTo(newWeEthWithdrawAdapterImpl);
+
         // Upgrade WithdrawRequestNFT — legacy `_authorizeUpgrade` is `onlyOwner`,
         // so the call path is independent of RoleRegistry, but we still need the
         // new impl in place for the consolidated role checks elsewhere.
@@ -772,18 +785,6 @@ contract TestSetup is Test, ContractCodeChecker, DepositDataGeneration {
         liquidityPoolInstance.setMaxWithdrawAmount(1000 ether);
         liquidityPoolInstance.setMinWithdrawAmount(0.001 ether);
         vm.stopPrank();
-
-        // The upgraded LP's requestWithdraw returns uint256[]; the live WeETHWithdrawAdapter still decodes a
-        // single uint256, so it is upgraded alongside the pool, as in the real batch.
-        address newWeEthWithdrawAdapterImpl = address(new WeETHWithdrawAdapter(
-            address(weEthInstance),
-            address(eETHInstance),
-            address(liquidityPoolInstance),
-            address(roleRegistryInstance),
-            address(blacklisterInstance)
-        ));
-        vm.prank(_roleRegOwner);
-        WeETHWithdrawAdapter(address(weEthWithdrawAdapterInstance)).upgradeTo(newWeEthWithdrawAdapterImpl);
 
         // PR #385: disable the new per-rebase caps for generic fork tests (some rebase a
         // few % of TVL, above the 25bps default). Dedicated tests set explicit values.

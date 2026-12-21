@@ -55,11 +55,15 @@ contract MembershipDeprecationUpgradeForkTest is Test {
     uint256 constant ID_BORN_V1_C = 9900;                                                    // born V1
     address constant OWNER_BORN_V1_C = 0x8B3f14F0582FbF275BE87d265C931B4dfD5F13B7;
 
+    /// @dev Pinned to 8 Nov 2026, when the holder snapshot above was taken; at the latest block token 8500 has
+    ///      changed hands. Needs an archive RPC.
+    uint256 constant FORK_BLOCK = 26_370_000;
+
     MembershipManager mm;
     MembershipNFT     mnft;
 
     function setUp() public {
-        vm.selectFork(vm.createFork(vm.envString("MAINNET_RPC_URL")));
+        vm.selectFork(vm.createFork(vm.envString("MAINNET_RPC_URL"), FORK_BLOCK));
 
         mm   = MembershipManager(payable(MM_PROXY));
         mnft = MembershipNFT(MNFT_PROXY);
