@@ -234,7 +234,9 @@ contract MembershipWindDownForkTest is Test {
     function test_fork_windDown_forceExitAllThenSweep() public {
         assertEq(ids.length, 1353, "fixture size");
         address ops = _opsMultisig();
-        address treasury = makeAddr("treasury");
+        // makeAddr("treasury") has code on mainnet (it forwards ETH on), so use a label with no code
+        address treasury = makeAddr("membershipSweepRecipient");
+        assertEq(treasury.code.length, 0, "recipient must be an EOA on the fork");
 
         _forceExitAll(ops);
 
@@ -271,6 +273,6 @@ contract MembershipWindDownForkTest is Test {
 
         vm.prank(ops);
         vm.expectRevert(MembershipManager.TierVaultsNotEmpty.selector);
-        mm.sweepRemainingFunds(makeAddr("treasury"));
+        mm.sweepRemainingFunds(makeAddr("membershipSweepRecipient"));
     }
 }
