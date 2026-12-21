@@ -119,6 +119,12 @@ contract MembershipManager is Initializable, OwnableUpgradeable, DeprecatedOZPau
     event NftForceExited(address indexed _owner, uint256 indexed _tokenId, uint256 _amountOfEEth, uint256 _feeAmount);
     event RemainingFundsSwept(address indexed _recipient, uint256 _eEthAmount, uint256 _ethAmount);
 
+    /// @notice Vault shares a tier may still hold once every membership NFT has exited.
+    /// @dev Old withdrawals rounded the burned vault share down and deleted the token, leaving a few wei of shares
+    ///      per withdrawal in the tier total with no NFT behind them. On mainnet the leftovers are 1,602 to 7,928 wei
+    ///      per tier, and the smallest live NFT holds about 4.7e16 vault shares (read 21 Dec 2026).
+    uint256 public constant MAX_ORPHAN_VAULT_SHARES = 1e12;
+
     /// @notice Force-exits membership NFTs during the membership wind-down.
     /// @dev Burns each NFT from its owner and transfers the eETH backing it, minus the burn fee, to that owner.
     ///      The fee stays in this contract as eETH and leaves through {sweepRemainingFunds}.
@@ -133,12 +139,12 @@ contract MembershipManager is Initializable, OwnableUpgradeable, DeprecatedOZPau
     }
 
     /// @notice Sends the eETH and ETH left in this contract to `_recipient` once every NFT has exited.
-    /// @dev Reverts while any tier vault still has vault shares, i.e. while any membership NFT remains.
+    /// @dev Reverts while any tier vault holds more than MAX_ORPHAN_VAULT_SHARES, i.e. while any membership NFT remains.
     /// @param _recipient The address that receives the remaining funds.
     function sweepRemainingFunds(address _recipient) external onlyOperatingMultisig {
         if (_recipient == address(0)) revert AddressZero();
         for (uint256 i = 0; i < tierVaults.length; i++) {
-            if (tierVaults[i].totalVaultShares != 0) revert TierVaultsNotEmpty();
+            if (tierVaults[i].totalVaultShares > MAX_ORPHAN_VAULT_SHARES) revert TierVaultsNotEmpty();
         }
 
         uint256 eEthAmount = eETH.balanceOf(address(this));
