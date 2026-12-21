@@ -61,6 +61,9 @@ contract ValidatorFundingUpgradeTest is Test {
         admin = EtherFiAdmin(upgrade.ETHERFI_ADMIN());
         lp = LiquidityPool(payable(upgrade.LIQUIDITY_POOL()));
         assertEq(oracle.lastPublishedReportRefSlot(), admin.lastHandledReportRefSlot(), "fork block has a report in flight");
+        // Both upgrade hooks are reinitializer(2): they run only while _initialized (slot 0, byte 0) is 1.
+        assertEq(uint8(uint256(vm.load(address(oracle), bytes32(0)))), 1, "EtherFiOracle _initialized");
+        assertEq(uint8(uint256(vm.load(address(admin), bytes32(0)))), 1, "EtherFiAdmin _initialized");
 
         // Four fresh committee members with quorum 4, so the test controls consensus.
         uint32[4] memory quorums = [uint32(3), 3, 4, 4];
@@ -116,17 +119,23 @@ contract ValidatorFundingUpgradeTest is Test {
         ValidatorFundingUpgrade.Batch memory batch = upgrade.upgradeBatch(impls);
         address oldAdminImpl = admin.getImplementation();
 
+        address oldOracleImpl = oracle.getImplementation();
         address upgradeTimelock = upgrade.UPGRADE_TIMELOCK();
         LegacyOracleReport memory r = _publishLegacyEmptyReport();
+        uint32 version = oracle.consensusVersion();
         vm.expectRevert(EtherFiAdmin.ReportInFlight.selector);
         this._execute(upgradeTimelock, batch);
         assertEq(admin.getImplementation(), oldAdminImpl, "batch reverted as a whole");
+        assertEq(oracle.getImplementation(), oldOracleImpl, "oracle keeps the old report layout");
+        assertEq(oracle.consensusVersion(), version, "and the old version");
 
         _waitPostReport();
         ILegacyAdmin(address(admin)).executeTasks(r);
         this._execute(upgradeTimelock, batch);
         assertEq(admin.getImplementation(), impls.admin);
         assertEq(lp.getImplementation(), impls.liquidityPool);
+        assertEq(oracle.getImplementation(), impls.oracle);
+        assertEq(oracle.consensusVersion(), version + 1, "new layout and new version land in one batch");
     }
 
     /// The full rollout: upgrade batch, then the operating batch (consensus version and cap), then a
@@ -135,9 +144,11 @@ contract ValidatorFundingUpgradeTest is Test {
         ValidatorFundingUpgrade.Implementations memory impls = upgrade.deployImplementations();
         uint32 versionBefore = oracle.consensusVersion();
         this._execute(upgrade.UPGRADE_TIMELOCK(), upgrade.upgradeBatch(impls));
+        // Right after the upgrade batch, before the operating batch: new layout, new version, cap 0.
+        assertEq(oracle.getImplementation(), impls.oracle);
+        assertEq(oracle.consensusVersion(), versionBefore + 1);
         assertEq(admin.maxValidatorFundingAmountPerDay(), 0, "cap starts at 0");
         this._execute(upgrade.OPERATING_TIMELOCK(), upgrade.operatingBatch());
-        assertEq(oracle.consensusVersion(), versionBefore + 1);
         assertEq(admin.maxValidatorFundingAmountPerDay(), upgrade.VALIDATOR_FUNDING_CAP_PER_DAY());
 
         bytes memory pubkey = abi.encodePacked(keccak256("upgrade-test-pk"), bytes16(keccak256("upgrade-test-pk2")));

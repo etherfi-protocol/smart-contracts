@@ -776,6 +776,25 @@ contract ValidatorFundingTasksTest is ValidatorFundingFixture {
         etherFiAdminInstance.initializeValidatorFunding();
     }
 
+    /// The oracle's upgrade hook bumps the consensus version once, for the upgrade timelock only.
+    function test_oracleInitializeValidatorFunding_bumpsVersionOnce() public {
+        address upgrader = roleRegistryInstance.owner();
+        uint32 version = etherFiOracleInstance.consensusVersion();
+        vm.prank(makeAddr("notTheUpgradeTimelock"));
+        vm.expectRevert(RoleRegistry.OnlyUpgradeTimelock.selector);
+        etherFiOracleInstance.initializeValidatorFunding();
+
+        vm.expectEmit(address(etherFiOracleInstance));
+        emit EtherFiOracle.ConsensusVersionUpdated(version + 1);
+        vm.prank(upgrader);
+        etherFiOracleInstance.initializeValidatorFunding();
+        assertEq(etherFiOracleInstance.consensusVersion(), version + 1);
+
+        vm.prank(upgrader);
+        vm.expectRevert("Initializable: contract is already initialized");
+        etherFiOracleInstance.initializeValidatorFunding();
+    }
+
     /// The cap is 0 right after the upgrade: empty reports pass, any funding fails the report.
     function test_capZeroAfterUpgradeBlocksFundingButNotEmptyReports() public {
         vm.prank(alice);

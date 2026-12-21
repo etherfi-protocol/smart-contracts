@@ -14,12 +14,14 @@ import {UUPSUpgradeable} from "@openzeppelin-upgradeable/contracts/proxy/utils/U
 
 /// @notice Upgrade for per-validator funding amounts (PR 509).
 ///
-/// Two proposals, executed back to back:
+/// Two proposals:
 /// 1. UPGRADE_TIMELOCK: upgrade EtherFiOracle, EtherFiAdmin, LiquidityPool and StakingManager in one
-///    batch. EtherFiAdmin is upgraded with upgradeToAndCall(initializeValidatorFunding), which reverts
-///    the whole batch while a published oracle report is still waiting for executeTasks.
-/// 2. OPERATING_TIMELOCK: bump the oracle consensus version, so only new-format reports reach
-///    consensus, and set the daily funding cap, which is 0 after the upgrade.
+///    batch. EtherFiOracle is upgraded with upgradeToAndCall(initializeValidatorFunding), which bumps
+///    the consensus version in the same call that installs the new report layout. EtherFiAdmin is
+///    upgraded with upgradeToAndCall(initializeValidatorFunding), which reverts the whole batch while a
+///    published oracle report is still waiting for executeTasks.
+/// 2. OPERATING_TIMELOCK: set the daily funding cap. It is 0 after the upgrade, which only means the
+///    oracle sends empty funding lists until this runs.
 /// Every constructor argument is read from the live proxy, so the new implementations keep the
 /// deployed wiring.
 contract ValidatorFundingUpgrade is Script, Deployed {
@@ -76,7 +78,12 @@ contract ValidatorFundingUpgrade is Script, Deployed {
 
     function upgradeBatch(Implementations memory impls) public pure returns (Batch memory b) {
         b = _newBatch(4);
-        (b.targets[0], b.data[0]) = (ETHERFI_ORACLE, abi.encodeCall(UUPSUpgradeable.upgradeTo, (impls.oracle)));
+        (b.targets[0], b.data[0]) = (
+            ETHERFI_ORACLE,
+            abi.encodeCall(
+                UUPSUpgradeable.upgradeToAndCall, (impls.oracle, abi.encodeCall(EtherFiOracle.initializeValidatorFunding, ()))
+            )
+        );
         (b.targets[1], b.data[1]) = (
             ETHERFI_ADMIN,
             abi.encodeCall(
@@ -87,11 +94,9 @@ contract ValidatorFundingUpgrade is Script, Deployed {
         (b.targets[3], b.data[3]) = (STAKING_MANAGER, abi.encodeCall(UUPSUpgradeable.upgradeTo, (impls.stakingManager)));
     }
 
-    function operatingBatch() public view returns (Batch memory b) {
-        b = _newBatch(2);
-        uint32 nextVersion = EtherFiOracle(ETHERFI_ORACLE).consensusVersion() + 1;
-        (b.targets[0], b.data[0]) = (ETHERFI_ORACLE, abi.encodeCall(EtherFiOracle.setConsensusVersion, (nextVersion)));
-        (b.targets[1], b.data[1]) = (
+    function operatingBatch() public pure returns (Batch memory b) {
+        b = _newBatch(1);
+        (b.targets[0], b.data[0]) = (
             ETHERFI_ADMIN, abi.encodeCall(EtherFiAdmin.updateMaxValidatorFundingAmountPerDay, (VALIDATOR_FUNDING_CAP_PER_DAY))
         );
     }
