@@ -522,6 +522,100 @@ contract EtherFiRedemptionManagerTest is TestSetup {
         etherFiRedemptionManagerInstance.setLowWatermarkInBpsOfTvl(100, ETH_ADDRESS);
     }
 
+    /// Pins the direction gate on the three limit setters, for ETH and the stETH token, with a
+    /// caller holding exactly the fuzzed roles. Capacity and refill rate are compared in bucket
+    /// units (amount / 1e12, rounded down), so a raise smaller than one unit is not a loosening.
+    /// The low watermark is inverted: raising it tightens (multisig), lowering it loosens (timelock).
+    function testFuzz_erm_limitSetters_directionGate(
+        address caller,
+        uint8 roleSet,
+        uint8 setter,
+        bool useStEth,
+        uint256 oldValue,
+        uint256 newValue,
+        uint256 nearDelta
+    ) public {
+        _assumeRoleless(caller);
+        (bool hasTimelock, bool hasMultisig) = _grantLimitRoleSet(caller, bound(roleSet, 0, 3));
+        setter = uint8(bound(setter, 0, 2));
+        address token = useStEth ? address(etherFiRedemptionManagerInstance.lido()) : ETH_ADDRESS;
+
+        if (setter == 2) {
+            _ermWatermarkGateCase(caller, token, oldValue, newValue, hasTimelock, hasMultisig);
+            return;
+        }
+
+        // _convertToBucketUnit reverts at or above type(uint64).max * 1e12, before the gate
+        uint256 maxAmount = uint256(type(uint64).max) * ERM_BUCKET_SCALE - 1;
+        oldValue = bound(oldValue, 0, maxAmount);
+        // half the runs land within one bucket unit of the old value to hit the rounding edge
+        if (nearDelta % 2 == 0) {
+            uint256 shifted = oldValue + bound(nearDelta, 0, 2 * ERM_BUCKET_SCALE);
+            newValue = shifted < ERM_BUCKET_SCALE ? 0 : shifted - ERM_BUCKET_SCALE;
+            if (newValue > maxAmount) newValue = maxAmount;
+        } else {
+            newValue = bound(newValue, 0, maxAmount);
+        }
+        _ermBucketGateCase(caller, token, setter == 0, oldValue, newValue, hasTimelock, hasMultisig);
+    }
+
+    uint256 constant ERM_BUCKET_SCALE = 1e12;
+
+    function _ermSetBucketValue(bool isCapacity, uint256 value, address token) internal {
+        if (isCapacity) etherFiRedemptionManagerInstance.setCapacity(value, token);
+        else etherFiRedemptionManagerInstance.setRefillRatePerSecond(value, token);
+    }
+
+    function _ermBucketValue(bool isCapacity, address token) internal view returns (uint64) {
+        (BucketLimiter.Limit memory limit,,,) = etherFiRedemptionManagerInstance.tokenToRedemptionInfo(token);
+        return isCapacity ? limit.capacity : limit.refillRate;
+    }
+
+    function _ermBucketGateCase(
+        address caller,
+        address token,
+        bool isCapacity,
+        uint256 oldValue,
+        uint256 newValue,
+        bool hasTimelock,
+        bool hasMultisig
+    ) internal {
+        uint64 oldUnits = uint64(oldValue / ERM_BUCKET_SCALE);
+        uint64 newUnits = uint64(newValue / ERM_BUCKET_SCALE);
+
+        vm.prank(owner); // holds both roles, so it sets the starting value whatever the direction
+        _ermSetBucketValue(isCapacity, oldValue, token);
+        assertEq(_ermBucketValue(isCapacity, token), oldUnits, "stored in bucket units, rounded down");
+
+        bool allowed = _expectLimitGate(newUnits > oldUnits, hasTimelock, hasMultisig);
+        vm.prank(caller);
+        _ermSetBucketValue(isCapacity, newValue, token);
+        assertEq(_ermBucketValue(isCapacity, token), allowed ? newUnits : oldUnits);
+    }
+
+    function _ermWatermarkGateCase(
+        address caller,
+        address token,
+        uint256 oldValue,
+        uint256 newValue,
+        bool hasTimelock,
+        bool hasMultisig
+    ) internal {
+        // values above the cap revert ExceedsMaxLowWatermark before the gate
+        uint256 maxBps = etherFiRedemptionManagerInstance.maxLowWatermarkInBpsOfTvl();
+        uint16 oldBps = uint16(bound(oldValue, 0, maxBps));
+        uint16 newBps = uint16(bound(newValue, 0, maxBps));
+
+        vm.prank(owner);
+        etherFiRedemptionManagerInstance.setLowWatermarkInBpsOfTvl(oldBps, token);
+
+        bool allowed = _expectLimitGate(newBps < oldBps, hasTimelock, hasMultisig);
+        vm.prank(caller);
+        etherFiRedemptionManagerInstance.setLowWatermarkInBpsOfTvl(newBps, token);
+        (,,, uint16 stored) = etherFiRedemptionManagerInstance.tokenToRedemptionInfo(token);
+        assertEq(stored, allowed ? newBps : oldBps);
+    }
+
     function test_mainnet_redeem_eEth() public {
         setUp_Fork();
 

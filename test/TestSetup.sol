@@ -2556,6 +2556,78 @@ contract TestSetup is Test, ContractCodeChecker, DepositDataGeneration {
         stdJson.write(output, output_path);
     }
 
+    //--------------------------------------------------------------------------------------
+    //------------------------------  ROLE-GATE FUZZ HELPERS  ------------------------------
+    //--------------------------------------------------------------------------------------
+    // Role-gate fuzz tests give a fuzzed caller an exact set of roles. Callers are bound away
+    // from addresses that already hold a role, since TestSetup's owner/admin/alice hold many.
+
+    /// @dev Every role RoleRegistry defines; bit i of a role mask selects roles[i].
+    function _allRoleIds() internal view returns (bytes32[] memory roles) {
+        roles = new bytes32[](9);
+        roles[0] = roleRegistryInstance.UPGRADE_TIMELOCK_ROLE();
+        roles[1] = roleRegistryInstance.OPERATION_TIMELOCK_ROLE();
+        roles[2] = roleRegistryInstance.OPERATION_MULTISIG_ROLE();
+        roles[3] = roleRegistryInstance.SUPER_GUARDIAN_ROLE();
+        roles[4] = roleRegistryInstance.GUARDIAN_ROLE();
+        roles[5] = roleRegistryInstance.ORACLE_OPERATIONS_ROLE();
+        roles[6] = roleRegistryInstance.HOUSEKEEPING_OPERATIONS_ROLE();
+        roles[7] = roleRegistryInstance.EXECUTOR_OPERATIONS_ROLE();
+        roles[8] = roleRegistryInstance.EIGENPOD_OPERATIONS_ROLE();
+    }
+
+    /// @dev Rejects a fuzzed caller that is address(0), a precompile, a forge address, or holds any role.
+    function _assumeRoleless(address who) internal view {
+        assumeNotZeroAddress(who);
+        assumeNotPrecompile(who);
+        assumeNotForgeAddress(who);
+        bytes32[] memory roles = _allRoleIds();
+        for (uint256 i = 0; i < roles.length; i++) {
+            vm.assume(!roleRegistryInstance.hasRole(roles[i], who));
+        }
+    }
+
+    /// @dev Grants `who` each role whose bit is set in `mask`, skipping `excluded`.
+    function _grantRoleMask(address who, uint256 mask, bytes32 excluded) internal {
+        bytes32[] memory roles = _allRoleIds();
+        address rrOwner = roleRegistryInstance.owner();
+        vm.startPrank(rrOwner);
+        for (uint256 i = 0; i < roles.length; i++) {
+            if ((mask >> i) & 1 == 1 && roles[i] != excluded) roleRegistryInstance.grantRole(roles[i], who);
+        }
+        vm.stopPrank();
+    }
+
+    /// @dev Grants `who` every role except `excluded`.
+    function _grantAllRolesExcept(address who, bytes32 excluded) internal {
+        _grantRoleMask(who, type(uint256).max, excluded);
+    }
+
+    /// @dev Grants `who` exactly one role.
+    function _grantSingleRole(address who, bytes32 role) internal {
+        address rrOwner = roleRegistryInstance.owner();
+        vm.prank(rrOwner);
+        roleRegistryInstance.grantRole(role, who);
+    }
+
+    /// @dev Grants the limit-setter roles selected by `roleSet`: 0 none, 1 operating multisig only,
+    ///      2 operating timelock only, 3 both. Returns which of the two `who` now holds.
+    function _grantLimitRoleSet(address who, uint256 roleSet) internal returns (bool hasTimelock, bool hasMultisig) {
+        hasMultisig = roleSet == 1 || roleSet == 3;
+        hasTimelock = roleSet == 2 || roleSet == 3;
+        if (hasMultisig) _grantSingleRole(who, roleRegistryInstance.OPERATION_MULTISIG_ROLE());
+        if (hasTimelock) _grantSingleRole(who, roleRegistryInstance.OPERATION_TIMELOCK_ROLE());
+    }
+
+    /// @dev Expects the direction gate's revert on the next call when the caller lacks the role
+    ///      for that direction: loosening needs the operating timelock, tightening the multisig.
+    function _expectLimitGate(bool loosens, bool hasTimelock, bool hasMultisig) internal returns (bool allowed) {
+        allowed = loosens ? hasTimelock : hasMultisig;
+        if (!allowed) {
+            vm.expectRevert(loosens ? RoleRegistry.OnlyOperatingTimelock.selector : RoleRegistry.OnlyOperatingMultisig.selector);
+        }
+    }
+
     function computeAddressByCreate2(address deployer, bytes memory code, bytes32 salt) public view returns (address) {
         // Compute the final address:
         // address = keccak256( 0xff ++ this.address ++ salt ++ keccak256(code))[12:]

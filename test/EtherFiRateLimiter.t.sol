@@ -280,6 +280,61 @@ contract EtherFiRateLimiterTest is TestSetup {
         rateLimiter.setRemaining(LIMIT_ID_1, refilled);
     }
 
+    /// Pins the direction gate on all three setters for a caller holding exactly the fuzzed roles:
+    /// loosening (new > old) passes only with the operating timelock, tightening or no change
+    /// (new <= old) only with the operating multisig. setRemaining is judged on the new value
+    /// clamped to capacity against the remaining after the refill already due.
+    function testFuzz_rateLimiter_setters_directionGate(
+        address caller,
+        uint8 roleSet,
+        uint8 setter,
+        uint64 capacity,
+        uint64 refillRate,
+        uint64 remaining,
+        uint32 elapsed,
+        uint64 newValue
+    ) public {
+        _assumeRoleless(caller);
+        (bool hasTimelock, bool hasMultisig) = _grantLimitRoleSet(caller, bound(roleSet, 0, 3));
+        setter = uint8(bound(setter, 0, 2));
+        remaining = uint64(bound(remaining, 0, capacity));
+
+        // admin holds both roles, so it sets the starting state whatever the direction
+        vm.startPrank(admin);
+        rateLimiter.createNewLimiter(LIMIT_ID_1, capacity, refillRate);
+        rateLimiter.setRemaining(LIMIT_ID_1, remaining);
+        vm.stopPrank();
+        vm.warp(block.timestamp + elapsed);
+
+        uint256 refilledWide = uint256(remaining) + uint256(elapsed) * uint256(refillRate);
+        uint64 refilled = refilledWide > capacity ? capacity : uint64(refilledWide);
+        assertEq(rateLimiter.consumable(LIMIT_ID_1), refilled, "refill model");
+
+        if (setter == 0) {
+            bool allowed = _expectLimitGate(newValue > capacity, hasTimelock, hasMultisig);
+            vm.prank(caller);
+            rateLimiter.setCapacity(LIMIT_ID_1, newValue);
+            (uint64 cap, uint64 rem,,) = rateLimiter.getLimit(LIMIT_ID_1);
+            assertEq(cap, allowed ? newValue : capacity);
+            if (allowed) assertEq(rem, refilled > newValue ? newValue : refilled);
+        } else if (setter == 1) {
+            bool allowed = _expectLimitGate(newValue > refillRate, hasTimelock, hasMultisig);
+            vm.prank(caller);
+            rateLimiter.setRefillRate(LIMIT_ID_1, newValue);
+            (,, uint64 rate,) = rateLimiter.getLimit(LIMIT_ID_1);
+            assertEq(rate, allowed ? newValue : refillRate);
+        } else {
+            uint64 clamped = newValue > capacity ? capacity : newValue;
+            bool allowed = _expectLimitGate(clamped > refilled, hasTimelock, hasMultisig);
+            vm.prank(caller);
+            rateLimiter.setRemaining(LIMIT_ID_1, newValue);
+            if (allowed) {
+                (, uint64 rem,,) = rateLimiter.getLimit(LIMIT_ID_1);
+                assertEq(rem, clamped);
+            }
+        }
+    }
+
     function test_onlyPauserCanPause() public {
         // Should succeed with pauser
         vm.prank(pauser);
