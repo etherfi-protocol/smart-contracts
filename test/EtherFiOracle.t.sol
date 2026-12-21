@@ -1516,7 +1516,7 @@ contract EtherFiOracleTest is TestSetup {
         }
 
         _moveClock(1 days / 12);
-        _executeAdminTasks(report, "EtherFiAdmin: validator funding exceeds max per day");
+        _executeAdminTasksRevertingWith(report, EtherFiAdmin.ValidatorFundingExceedsDailyCap.selector);
     }
 
     // Happy path: a report with a non-zero finalized-withdrawal amount that stays
@@ -1785,7 +1785,7 @@ contract EtherFiOracleTest is TestSetup {
 
         assertEq(etherFiAdminInstance.canExecuteTasks(report), false);
 
-        vm.expectRevert(abi.encodeWithSelector(EtherFiAdmin.ReportValidationFailed.selector, "EtherFiAdmin: validator funding exceeds max per day"));
+        vm.expectRevert(EtherFiAdmin.ValidatorFundingExceedsDailyCap.selector);
         etherFiAdminInstance.executeTasks(report);
     }
 
@@ -1798,7 +1798,7 @@ contract EtherFiOracleTest is TestSetup {
 
         assertEq(etherFiAdminInstance.canExecuteTasks(report), false);
 
-        vm.expectRevert(abi.encodeWithSelector(EtherFiAdmin.ReportValidationFailed.selector, "EtherFiAdmin: validator funding amounts length mismatch"));
+        vm.expectRevert(EtherFiAdmin.ValidatorFundingLengthMismatch.selector);
         etherFiAdminInstance.executeTasks(report);
     }
 
@@ -2738,28 +2738,28 @@ contract EtherFiOracleTest is TestSetup {
         report.validatorFundingAmounts[0] = amount;
     }
 
-    function _assertReportRejected(IEtherFiOracle.OracleReport memory report, string memory reason) internal {
+    function _assertReportRejected(IEtherFiOracle.OracleReport memory report, bytes4 err) internal {
         _moveClock(1 days / 12);
         _submitForConsensus(report);
         assertEq(etherFiAdminInstance.canExecuteTasks(report), false);
-        vm.expectRevert(abi.encodeWithSelector(EtherFiAdmin.ReportValidationFailed.selector, reason));
+        vm.expectRevert(err);
         etherFiAdminInstance.executeTasks(report);
     }
 
     function test_canExecuteTasks_falseWhenValidatorIdIsLegacy() public {
-        _assertReportRejected(_oneValidatorReport(120199, 31 ether), "EtherFiAdmin: validator id is not a pubkey hash");
+        _assertReportRejected(_oneValidatorReport(120199, 31 ether), EtherFiAdmin.ValidatorIdNotPubkeyHash.selector);
     }
 
     function test_canExecuteTasks_falseWhenFundingBelowOneEth() public {
-        _assertReportRejected(_oneValidatorReport(_pubkeyHashId(1), 1 ether - 1 gwei), "EtherFiAdmin: invalid validator funding amount");
+        _assertReportRejected(_oneValidatorReport(_pubkeyHashId(1), 1 ether - 1 gwei), EtherFiAdmin.InvalidValidatorFundingAmount.selector);
     }
 
     function test_canExecuteTasks_falseWhenFundingAboveMaxValidatorSize() public {
-        _assertReportRejected(_oneValidatorReport(_pubkeyHashId(1), 2048 ether + 1 gwei), "EtherFiAdmin: invalid validator funding amount");
+        _assertReportRejected(_oneValidatorReport(_pubkeyHashId(1), 2048 ether + 1 gwei), EtherFiAdmin.InvalidValidatorFundingAmount.selector);
     }
 
     function test_canExecuteTasks_falseWhenFundingNotWholeGwei() public {
-        _assertReportRejected(_oneValidatorReport(_pubkeyHashId(1), 31 ether + 1), "EtherFiAdmin: invalid validator funding amount");
+        _assertReportRejected(_oneValidatorReport(_pubkeyHashId(1), 31 ether + 1), EtherFiAdmin.InvalidValidatorFundingAmount.selector);
     }
 
     function test_canExecuteTasks_trueAtFundingBounds() public {

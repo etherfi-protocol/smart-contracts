@@ -118,6 +118,11 @@ contract EtherFiAdmin is Initializable, DeprecatedOZOwnable, UUPSUpgradeable, Ro
     error StaleReportFinalizationCooldown();
     error NoWithdrawalsToFinalize();
     error ReportValidationFailed(string reason);
+    error ValidatorFundingLengthMismatch();
+    error ValidatorIdNotPubkeyHash();
+    error ValidatorIdsNotAscending();
+    error InvalidValidatorFundingAmount();
+    error ValidatorFundingExceedsDailyCap();
     error ConsensusNotReached();
     error TaskDoesNotExist();
     error TaskAlreadyCompleted();
@@ -271,6 +276,13 @@ contract EtherFiAdmin is Initializable, DeprecatedOZOwnable, UUPSUpgradeable, Ro
         bytes32 reportHash = etherFiOracle.generateReportHash(_report);
         (bool _isValid, string memory _error) = _validateReport(_report, reportHash);
         if (!_isValid) revert ReportValidationFailed(_error);
+        bytes4 fundingError = _validateValidatorApprovals(_report, _elapsedTime(_report));
+        if (fundingError != bytes4(0)) {
+            assembly {
+                mstore(0, fundingError)
+                revert(0, 4)
+            }
+        }
 
         _handleRebase(_report);
         _enqueueValidatorApprovalTask(reportHash, _report);
@@ -437,8 +449,7 @@ contract EtherFiAdmin is Initializable, DeprecatedOZOwnable, UUPSUpgradeable, Ro
         if (!ok) return (false, err);
 
         // Stage 2: derive timing
-        uint256 elapsedSlots = _report.refSlotTo - lastHandledReportRefSlot;
-        uint256 elapsedTime = elapsedSlots * 12 seconds;
+        uint256 elapsedTime = _elapsedTime(_report);
         if (elapsedTime == 0) return (false, "EtherFiAdmin: report spans zero slots");
 
         // Stage 3: rebase APR cap
@@ -449,11 +460,7 @@ contract EtherFiAdmin is Initializable, DeprecatedOZOwnable, UUPSUpgradeable, Ro
         (ok, err) = _validateProtocolFees(_report);
         if (!ok) return (false, err);
 
-        // Stage 5: validator approvals per day
-        (ok, err) = _validateValidatorApprovals(_report, elapsedTime);
-        if (!ok) return (false, err);
-
-        // Stage 6: withdrawals
+        // Stage 5: withdrawals (validator funding is checked after, with custom errors)
         (ok, err) = _validateWithdrawals(_report, elapsedTime);
         if (!ok) return (false, err);
 
@@ -530,30 +537,34 @@ contract EtherFiAdmin is Initializable, DeprecatedOZOwnable, UUPSUpgradeable, Ro
         return (true, "");
     }
 
+    /// @dev Seconds between the last handled report and this one.
+    function _elapsedTime(IEtherFiOracle.OracleReport calldata _report) internal view returns (uint256) {
+        return uint256(_report.refSlotTo - lastHandledReportRefSlot) * 12 seconds;
+    }
+
     /**
-     * @notice Validates the validator approvals
+     * @notice Validates the validator approvals and their funding amounts
      * @param _report The report
-     * @param elapsedTime The elapsed time
-     * @return _isValid True if the validator approvals are valid, false otherwise
-     * @return _error The error message
+     * @param elapsedTime The time the report spans, nonzero once _validateReport passes
+     * @return The selector of the custom error the report fails, or 0 when it is valid
      */
-    function _validateValidatorApprovals(IEtherFiOracle.OracleReport calldata _report, uint256 elapsedTime) internal view returns (bool, string memory) {
-        if (_report.validatorFundingAmounts.length != _report.validatorsToApprove.length) return (false, "EtherFiAdmin: validator funding amounts length mismatch");
+    function _validateValidatorApprovals(IEtherFiOracle.OracleReport calldata _report, uint256 elapsedTime) internal view returns (bytes4) {
+        if (_report.validatorFundingAmounts.length != _report.validatorsToApprove.length) return ValidatorFundingLengthMismatch.selector;
         uint256 minAmount = stakingManager.MIN_FUNDING_AMOUNT();
         uint256 maxAmount = stakingManager.MAX_VALIDATOR_SIZE_WEI();
         uint256 totalFunding = 0;
         for (uint256 i = 0; i < _report.validatorFundingAmounts.length; i++) {
             // Legacy ids are small counters; a pubkey hash id has high bits set (as in EtherFiNodesManager.etherfiNodeAddress).
-            if (_report.validatorsToApprove[i] >> 128 == 0) return (false, "EtherFiAdmin: validator id is not a pubkey hash");
+            if (_report.validatorsToApprove[i] >> 128 == 0) return ValidatorIdNotPubkeyHash.selector;
             // Strictly ascending ids: no validator appears twice in a report or across its task batches.
-            if (i > 0 && _report.validatorsToApprove[i] <= _report.validatorsToApprove[i - 1]) return (false, "EtherFiAdmin: validator ids not strictly ascending");
+            if (i > 0 && _report.validatorsToApprove[i] <= _report.validatorsToApprove[i - 1]) return ValidatorIdsNotAscending.selector;
             uint256 amount = _report.validatorFundingAmounts[i];
             // Same bounds StakingManager.fundValidators enforces, so a task is never created that cannot execute.
-            if (amount < minAmount || amount > maxAmount || amount % 1 gwei != 0) return (false, "EtherFiAdmin: invalid validator funding amount");
+            if (amount < minAmount || amount > maxAmount || amount % 1 gwei != 0) return InvalidValidatorFundingAmount.selector;
             totalFunding += amount;
         }
-        if (totalFunding.mulDiv(1 days, elapsedTime) > maxValidatorFundingAmountPerDay) return (false, "EtherFiAdmin: validator funding exceeds max per day");
-        return (true, "");
+        if (totalFunding.mulDiv(1 days, elapsedTime) > maxValidatorFundingAmountPerDay) return ValidatorFundingExceedsDailyCap.selector;
+        return bytes4(0);
     }
 
     /**
@@ -600,6 +611,7 @@ contract EtherFiAdmin is Initializable, DeprecatedOZOwnable, UUPSUpgradeable, Ro
     function canExecuteTasks(IEtherFiOracle.OracleReport calldata _report) external view returns (bool _isValid) {
         bytes32 reportHash = etherFiOracle.generateReportHash(_report);
         (_isValid,) = _validateReport(_report, reportHash);
+        if (_isValid) _isValid = _validateValidatorApprovals(_report, _elapsedTime(_report)) == bytes4(0);
     }
 
     /**

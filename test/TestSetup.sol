@@ -1826,7 +1826,21 @@ contract TestSetup is Test, ContractCodeChecker, DepositDataGeneration {
         _executeAdminTasks(_report, emptyBytes, emptyBytes, _revertMessage);
     }
 
-    function _executeAdminTasks(IEtherFiOracle.OracleReport memory _report, bytes[] memory _pubKey, bytes[] memory /*_signature*/, string memory _revertMessage) internal {        
+    /// @dev For a report that fails one of EtherFiAdmin's custom-error checks.
+    function _executeAdminTasksRevertingWith(IEtherFiOracle.OracleReport memory _report, bytes4 _revertError) internal {
+        _executeAdminTasksExpecting(_report, abi.encodePacked(_revertError));
+    }
+
+    function _executeAdminTasks(IEtherFiOracle.OracleReport memory _report, bytes[] memory /*_pubKey*/, bytes[] memory /*_signature*/, string memory _revertMessage) internal {
+        bytes memory expected = bytes(_revertMessage).length > 0
+            ? abi.encodeWithSelector(EtherFiAdmin.ReportValidationFailed.selector, _revertMessage)
+            : bytes("");
+        _executeAdminTasksExpecting(_report, expected);
+    }
+
+    /// @dev Publishes the report, waits out the post-report delay and runs executeTasks,
+    ///      expecting `_expectedRevert` when it is non-empty.
+    function _executeAdminTasksExpecting(IEtherFiOracle.OracleReport memory _report, bytes memory _expectedRevert) internal {
         _initReportBlockStamp(_report);
         
         uint32 currentSlot = etherFiOracleInstance.computeSlotAtTimestamp(block.timestamp);
@@ -1852,8 +1866,8 @@ contract TestSetup is Test, ContractCodeChecker, DepositDataGeneration {
             _moveClock(offset);
         }
 
-        if (bytes(_revertMessage).length > 0) {
-            vm.expectRevert(abi.encodeWithSelector(EtherFiAdmin.ReportValidationFailed.selector, _revertMessage));
+        if (_expectedRevert.length > 0) {
+            vm.expectRevert(_expectedRevert);
         }
 
         vm.prank(alice);

@@ -366,19 +366,19 @@ contract ValidatorFundingTasksTest is ValidatorFundingFixture {
         (uint256[] memory ids1,,) = _validators(1, 10);
         uint256[] memory ids = new uint256[](2);
         (ids[0], ids[1]) = (ids1[0], ids1[0]);
-        _expectReportRejected(_fundingReport(ids, _filled(2, 31 ether)), "EtherFiAdmin: validator ids not strictly ascending");
+        _expectReportRejected(_fundingReport(ids, _filled(2, 31 ether)), EtherFiAdmin.ValidatorIdsNotAscending.selector);
     }
 
     function test_descendingIdsRejected() public {
         (uint256[] memory ids,,) = _validators(2, 11);
         (ids[0], ids[1]) = (ids[1], ids[0]);
-        _expectReportRejected(_fundingReport(ids, _filled(2, 31 ether)), "EtherFiAdmin: validator ids not strictly ascending");
+        _expectReportRejected(_fundingReport(ids, _filled(2, 31 ether)), EtherFiAdmin.ValidatorIdsNotAscending.selector);
     }
 
-    function _expectReportRejected(IEtherFiOracle.OracleReport memory report, string memory reason) internal {
+    function _expectReportRejected(IEtherFiOracle.OracleReport memory report, bytes4 err) internal {
         _publish(report);
         uint32 handledBefore = etherFiAdminInstance.lastHandledReportRefSlot();
-        vm.expectRevert(abi.encodeWithSelector(EtherFiAdmin.ReportValidationFailed.selector, reason));
+        vm.expectRevert(err);
         etherFiAdminInstance.executeTasks(report);
         assertEq(etherFiAdminInstance.lastHandledReportRefSlot(), handledBefore);
     }
@@ -389,9 +389,7 @@ contract ValidatorFundingTasksTest is ValidatorFundingFixture {
         report.accruedRewards = 1 ether;
         _publish(report);
         uint256 pooledBefore = liquidityPoolInstance.getTotalPooledEther();
-        vm.expectRevert(
-            abi.encodeWithSelector(EtherFiAdmin.ReportValidationFailed.selector, "EtherFiAdmin: invalid validator funding amount")
-        );
+        vm.expectRevert(EtherFiAdmin.InvalidValidatorFundingAmount.selector);
         etherFiAdminInstance.executeTasks(report);
         assertEq(liquidityPoolInstance.getTotalPooledEther(), pooledBefore);
     }
@@ -707,9 +705,7 @@ contract ValidatorFundingTasksTest is ValidatorFundingFixture {
         (uint256[] memory ids,,) = _validators(1, 41);
         IEtherFiOracle.OracleReport memory report = _fundingReport(ids, _filled(1, 1 ether));
         _publish(report);
-        vm.expectRevert(
-            abi.encodeWithSelector(EtherFiAdmin.ReportValidationFailed.selector, "EtherFiAdmin: validator funding exceeds max per day")
-        );
+        vm.expectRevert(EtherFiAdmin.ValidatorFundingExceedsDailyCap.selector);
         etherFiAdminInstance.executeTasks(report);
     }
 }

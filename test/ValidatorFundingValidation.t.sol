@@ -11,9 +11,10 @@ contract EtherFiAdminFundingHarness is EtherFiAdmin {
     function validateValidatorApprovals(IEtherFiOracle.OracleReport calldata report, uint256 elapsedTime)
         external
         view
-        returns (bool, string memory)
+        returns (bool, bytes4)
     {
-        return _validateValidatorApprovals(report, elapsedTime);
+        bytes4 err = _validateValidatorApprovals(report, elapsedTime);
+        return (err == bytes4(0), err);
     }
 
     function setCapUnchecked(uint256 cap) external {
@@ -37,11 +38,11 @@ contract ValidatorFundingValidationTest is Test {
 
     // Largest cap the fuzz tests draw; the contract itself accepts any cap.
     uint256 internal constant MAX_ACCEPTABLE_CAP = 1_000_000 ether;
-    string internal constant ERR_LENGTH = "EtherFiAdmin: validator funding amounts length mismatch";
-    string internal constant ERR_LEGACY = "EtherFiAdmin: validator id is not a pubkey hash";
-    string internal constant ERR_ORDER = "EtherFiAdmin: validator ids not strictly ascending";
-    string internal constant ERR_AMOUNT = "EtherFiAdmin: invalid validator funding amount";
-    string internal constant ERR_CAP = "EtherFiAdmin: validator funding exceeds max per day";
+    bytes4 internal constant ERR_LENGTH = bytes4(keccak256("ValidatorFundingLengthMismatch()"));
+    bytes4 internal constant ERR_LEGACY = bytes4(keccak256("ValidatorIdNotPubkeyHash()"));
+    bytes4 internal constant ERR_ORDER = bytes4(keccak256("ValidatorIdsNotAscending()"));
+    bytes4 internal constant ERR_AMOUNT = bytes4(keccak256("InvalidValidatorFundingAmount()"));
+    bytes4 internal constant ERR_CAP = bytes4(keccak256("ValidatorFundingExceedsDailyCap()"));
 
     function setUp() public {
         IEtherFiAdmin.ConstructorAddresses memory addrs = IEtherFiAdmin.ConstructorAddresses({
@@ -64,7 +65,7 @@ contract ValidatorFundingValidationTest is Test {
     function _model(uint256[] memory ids, uint256[] memory amounts, uint256 elapsed, uint256 cap)
         internal
         pure
-        returns (bool, string memory)
+        returns (bool, bytes4)
     {
         if (ids.length != amounts.length) return (false, ERR_LENGTH);
         uint256 total;
@@ -76,7 +77,7 @@ contract ValidatorFundingValidationTest is Test {
             total += a;
         }
         if (total > _allowance(cap, elapsed)) return (false, ERR_CAP);
-        return (true, "");
+        return (true, bytes4(0));
     }
 
     /// The largest total with `total * 1 days / elapsed <= cap`, as the off-chain oracles compute it.
@@ -95,10 +96,18 @@ contract ValidatorFundingValidationTest is Test {
 
     function _check(uint256[] memory ids, uint256[] memory amounts, uint256 elapsed, uint256 cap) internal {
         harness.setCapUnchecked(cap);
-        (bool ok, string memory err) = harness.validateValidatorApprovals(_report(ids, amounts), elapsed);
-        (bool wantOk, string memory wantErr) = _model(ids, amounts, elapsed, cap);
+        (bool ok, bytes4 err) = harness.validateValidatorApprovals(_report(ids, amounts), elapsed);
+        (bool wantOk, bytes4 wantErr) = _model(ids, amounts, elapsed, cap);
         assertEq(ok, wantOk, "validity differs from model");
-        assertEq(err, wantErr, "reason differs from model");
+        _assertErr(err, wantErr, "reason differs from model");
+    }
+
+    function _assertErr(bytes4 a, bytes4 b) internal pure {
+        assertEq(bytes32(a), bytes32(b));
+    }
+
+    function _assertErr(bytes4 a, bytes4 b, string memory message) internal pure {
+        assertEq(bytes32(a), bytes32(b), message);
     }
 
     function _sortAscending(uint256[] memory a) internal pure {
@@ -235,9 +244,9 @@ contract ValidatorFundingValidationTest is Test {
         uint256 amount = 1 ether + (amountSeed % (2047 ether / 1 gwei + 1)) * 1 gwei;
         (uint256[] memory ids, uint256[] memory amounts) = _one(_hashId(amountSeed), amount);
         harness.setCapUnchecked(0);
-        (bool ok, string memory err) = harness.validateValidatorApprovals(_report(ids, amounts), elapsed);
+        (bool ok, bytes4 err) = harness.validateValidatorApprovals(_report(ids, amounts), elapsed);
         assertFalse(ok);
-        assertEq(err, ERR_CAP);
+        _assertErr(err, ERR_CAP);
     }
 
     function testFuzz_lengthMismatchRejected(uint8 a, uint8 b) public {
@@ -249,17 +258,17 @@ contract ValidatorFundingValidationTest is Test {
         for (uint256 i = 0; i < a; i++) ids[i] = _hashId(i);
         for (uint256 i = 0; i < b; i++) amounts[i] = 32 ether;
         harness.setCapUnchecked(MAX_ACCEPTABLE_CAP);
-        (bool ok, string memory err) = harness.validateValidatorApprovals(_report(ids, amounts), 1 days);
+        (bool ok, bytes4 err) = harness.validateValidatorApprovals(_report(ids, amounts), 1 days);
         assertFalse(ok);
-        assertEq(err, ERR_LENGTH);
+        _assertErr(err, ERR_LENGTH);
     }
 
     function testFuzz_legacyIdRejected(uint128 legacyId) public {
         (uint256[] memory ids, uint256[] memory amounts) = _one(uint256(legacyId), 31 ether);
         harness.setCapUnchecked(MAX_ACCEPTABLE_CAP);
-        (bool ok, string memory err) = harness.validateValidatorApprovals(_report(ids, amounts), 1 days);
+        (bool ok, bytes4 err) = harness.validateValidatorApprovals(_report(ids, amounts), 1 days);
         assertFalse(ok);
-        assertEq(err, ERR_LEGACY);
+        _assertErr(err, ERR_LEGACY);
     }
 
     /// Any cap is accepted, 0 included, and the update is announced.
@@ -287,9 +296,9 @@ contract ValidatorFundingValidationTest is Test {
         uint256[] memory amounts = new uint256[](2);
         (amounts[0], amounts[1]) = (31 ether, 31 ether);
         harness.setCapUnchecked(MAX_ACCEPTABLE_CAP);
-        (bool ok, string memory err) = harness.validateValidatorApprovals(_report(ids, amounts), 1 days);
+        (bool ok, bytes4 err) = harness.validateValidatorApprovals(_report(ids, amounts), 1 days);
         assertFalse(ok);
-        assertEq(err, ERR_ORDER);
+        _assertErr(err, ERR_ORDER);
     }
 
     function test_descendingPairRejected() public {
@@ -298,9 +307,9 @@ contract ValidatorFundingValidationTest is Test {
         uint256[] memory amounts = new uint256[](2);
         (amounts[0], amounts[1]) = (31 ether, 31 ether);
         harness.setCapUnchecked(MAX_ACCEPTABLE_CAP);
-        (bool ok, string memory err) = harness.validateValidatorApprovals(_report(ids, amounts), 1 days);
+        (bool ok, bytes4 err) = harness.validateValidatorApprovals(_report(ids, amounts), 1 days);
         assertFalse(ok);
-        assertEq(err, ERR_ORDER);
+        _assertErr(err, ERR_ORDER);
     }
 
     function test_strictlyAscendingListPasses() public {
@@ -333,9 +342,9 @@ contract ValidatorFundingValidationTest is Test {
         harness.setCapUnchecked(MAX_ACCEPTABLE_CAP);
         for (uint256 i = 0; i < cases.length; i++) {
             (uint256[] memory ids, uint256[] memory amounts) = _one(_hashId(i), cases[i]);
-            (bool ok, string memory err) = harness.validateValidatorApprovals(_report(ids, amounts), 1 days);
+            (bool ok, bytes4 err) = harness.validateValidatorApprovals(_report(ids, amounts), 1 days);
             assertEq(ok, valid[i]);
-            if (!valid[i]) assertEq(err, ERR_AMOUNT);
+            if (!valid[i]) _assertErr(err, ERR_AMOUNT);
         }
     }
 
