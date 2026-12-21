@@ -108,7 +108,6 @@ contract EtherFiAdmin is Initializable, DeprecatedOZOwnable, UUPSUpgradeable, Ro
     error InvalidMaxAcceptableFinalizedWithdrawalAmount();
     error InvalidMaxNumberOfRequestsToFinalizePerReport();
     error InvalidMaxFinalizedWithdrawalAmountPerDay();
-    error ReportInFlight();
     error PubkeyDoesNotMatchValidatorId();
     error InvalidAcceptableRebaseApr();
     error InvalidMaxNegativeRebaseBps();
@@ -187,17 +186,6 @@ contract EtherFiAdmin is Initializable, DeprecatedOZOwnable, UUPSUpgradeable, Ro
         postReportWaitTimeInSlots = _postReportWaitTimeInSlots;
     }
 
-    /**
-     * @notice Runs once, inside the upgrade that adds per-validator funding amounts
-     * @dev The report hash now covers the funding amounts, so a report that reached consensus
-     *      under the old hash could be neither executed nor unpublished after the upgrade, and the
-     *      oracle would stop. Called through upgradeToAndCall, this reverts the whole upgrade
-     *      while a published report is still waiting for executeTasks; retry once it is handled.
-     */
-    function initializeValidatorFunding() external reinitializer(2) onlyUpgradeTimelock {
-        if (etherFiOracle.lastPublishedReportRefSlot() != lastHandledReportRefSlot) revert ReportInFlight();
-    }
-
     //--------------------------------------------------------------------------------------
     //----------------------------  ADMIN FUNCTIONS  --------------------------------------
     //--------------------------------------------------------------------------------------
@@ -266,22 +254,6 @@ contract EtherFiAdmin is Initializable, DeprecatedOZOwnable, UUPSUpgradeable, Ro
      */
     function invalidateValidatorApprovalTask(bytes32 _reportHash, uint256[] calldata _validators, uint256[] calldata _amounts) external onlyOperatingMultisig {
         bytes32 taskHash = keccak256(abi.encode(_reportHash, _validators, _amounts));
-        if (!validatorApprovalTaskStatus[taskHash].exists) revert TaskDoesNotExist();
-        if (validatorApprovalTaskStatus[taskHash].completed) revert TaskAlreadyCompleted();
-        validatorApprovalTaskStatus[taskHash].exists = false;
-        emit ValidatorApprovalTaskInvalidated(taskHash, _reportHash, _validators);
-    }
-
-    /**
-     * @notice Invalidate an approval task created before per-validator funding amounts
-     * @param _reportHash The hash of the report
-     * @param _validators The validators of the task
-     * @dev Such a task was stored under keccak256(abi.encode(reportHash, validators)), which the
-     *      current execute and invalidate paths can't reach. This clears it so monitoring can
-     *      close it out by its task hash.
-     */
-    function invalidateLegacyValidatorApprovalTask(bytes32 _reportHash, uint256[] calldata _validators) external onlyOperatingMultisig {
-        bytes32 taskHash = keccak256(abi.encode(_reportHash, _validators));
         if (!validatorApprovalTaskStatus[taskHash].exists) revert TaskDoesNotExist();
         if (validatorApprovalTaskStatus[taskHash].completed) revert TaskAlreadyCompleted();
         validatorApprovalTaskStatus[taskHash].exists = false;

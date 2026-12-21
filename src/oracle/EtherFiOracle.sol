@@ -127,16 +127,6 @@ contract EtherFiOracle is Initializable, DeprecatedOZOwnable, DeprecatedOZPausab
         BEACON_GENESIS_TIME = _genesisTime;
     }
 
-    /**
-     * @notice Runs once, inside the upgrade that adds per-validator funding amounts to the report
-     * @dev Bumps the consensus version in the same call that installs the new report layout, so the
-     *      oracle never takes new-layout reports under the old version. Called through upgradeToAndCall.
-     */
-    function initializeValidatorFunding() external reinitializer(2) onlyUpgradeTimelock {
-        consensusVersion += 1;
-        emit ConsensusVersionUpdated(consensusVersion);
-    }
-
     //--------------------------------------------------------------------------------------
     //----------------------------  SUBMIT REPORT FUNCTION  --------------------------------
     //--------------------------------------------------------------------------------------
