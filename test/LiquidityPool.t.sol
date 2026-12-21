@@ -2237,4 +2237,153 @@ contract LiquidityPoolTest is TestSetup {
         liquidityPoolInstance.requestWithdraw(bob, amount);
         vm.stopPrank();
     }
+
+    /// @dev Sets min and max in an order the setters accept (min <= max at every step).
+    function _setWithdrawBounds(uint256 min, uint256 max) internal {
+        vm.startPrank(alice);
+        if (min <= liquidityPoolInstance.maxWithdrawAmount()) {
+            liquidityPoolInstance.setMinWithdrawAmount(min);
+            liquidityPoolInstance.setMaxWithdrawAmount(max);
+        } else {
+            liquidityPoolInstance.setMaxWithdrawAmount(max);
+            liquidityPoolInstance.setMinWithdrawAmount(min);
+        }
+        vm.stopPrank();
+    }
+
+    /// @dev Any min <= max and any amount: the call either reverts (amount < min) or returns
+    ///      ceil(amount / max) consecutive requests that sum to the amount, each at most max.
+    ///      While max >= 2 * min every chunk is also at least min.
+    ///
+    ///      Known edge (pinned, not a src change): when max < 2 * min the top-up can leave the
+    ///      second-to-last chunk below min. With r = amount % max in (0, min) and amount > max,
+    ///      the last two chunks are (max + r - min, min); if max + r < 2 * min the first of them
+    ///      is below min. Example: min = 10, max = 15, amount = 31 -> 15 + 6 + 10. The NatSpec on
+    ///      requestWithdraw scopes its min guarantee to max >= 2 * min; setMinWithdrawAmount and
+    ///      setMaxWithdrawAmount only enforce min <= max.
+    function testFuzz_requestWithdraw_split_anyMinMax(uint256 amount, uint256 min, uint256 max) public {
+        min = bound(min, 1 gwei, 100 ether);
+        max = bound(max, min, 300 ether);
+        amount = bound(amount, 1, 20 * max);
+        _setWithdrawBounds(min, max);
+
+        if (amount < min) {
+            vm.deal(bob, amount + 1 ether);
+            vm.startPrank(bob);
+            liquidityPoolInstance.deposit{value: amount + 1 ether}();
+            eETHInstance.approve(address(liquidityPoolInstance), amount);
+            vm.expectRevert(LiquidityPool.InvalidWithdrawalAmount.selector);
+            liquidityPoolInstance.requestWithdraw(bob, amount);
+            vm.stopPrank();
+            return;
+        }
+
+        uint256 nextIdBefore = withdrawRequestNFTInstance.nextRequestId();
+        uint256[] memory ids = _requestSplit(amount);
+
+        assertEq(ids.length, (amount + max - 1) / max, "chunk count");
+        uint256 r = amount % max;
+        bool toppedUp = amount > max && r > 0 && r < min;
+        uint256 total;
+        for (uint256 i = 0; i < ids.length; i++) {
+            uint256 chunk = withdrawRequestNFTInstance.getRequest(ids[i]).amountOfEEth;
+            assertEq(ids[i], nextIdBefore + i, "consecutive ids");
+            assertLe(chunk, max, "chunk <= max");
+            assertGt(chunk, 0, "chunk > 0");
+            if (max >= 2 * min) {
+                assertGe(chunk, min, "chunk >= min when max >= 2 * min");
+            } else if (toppedUp && i == ids.length - 2) {
+                // the known edge: exactly max + r - min, below min iff max + r < 2 * min
+                assertEq(chunk, max + r - min, "topped-up chunk");
+                if (max + r < 2 * min) assertLt(chunk, min, "pinned: chunk below min when max < 2 * min");
+            } else {
+                assertGe(chunk, min, "every other chunk >= min");
+            }
+            total += chunk;
+        }
+        if (toppedUp) {
+            assertEq(withdrawRequestNFTInstance.getRequest(ids[ids.length - 1]).amountOfEEth, min, "last chunk topped up to min");
+        }
+        assertEq(total, amount, "chunks sum to amount");
+    }
+
+    /// @dev Deterministic pin of the max < 2 * min edge above: 31 ETH with min 10 / max 15 -> 15 + 6 + 10.
+    function test_requestWithdraw_maxBelowTwiceMin_chunkBelowMin() public {
+        _setWithdrawBounds(10 ether, 15 ether);
+        uint256[] memory expected = new uint256[](3);
+        expected[0] = 15 ether;
+        expected[1] = 6 ether;
+        expected[2] = 10 ether;
+        _assertChunks(_requestSplit(31 ether), expected);
+    }
+
+    /// @dev After a rebase (rate != 1), the eETH shares debited from the requester equal the sum of
+    ///      shareOfEEth across the returned requests and the shares the WithdrawRequestNFT received.
+    ///      All three are computed with the same sharesForAmount(chunk) per chunk, so they match
+    ///      exactly. Against sharesForAmount(amount) for the whole request the per-chunk sum can only
+    ///      be lower, by less than one share per chunk (each chunk floors once): tolerance = ids.length wei.
+    function testFuzz_requestWithdraw_split_sharesConserved(uint256 amount, uint256 rebaseSeed) public {
+        uint256 min = liquidityPoolInstance.minWithdrawAmount();
+        uint256 max = liquidityPoolInstance.maxWithdrawAmount();
+        amount = bound(amount, min, 5 * max + max / 3);
+
+        // establish TVL, then move the rate above 1 (in the unit setup every deposit sits in
+        // totalValueInLp, so totalValueOutOfLp is 0 and a negative rebase would underflow)
+        vm.deal(alice, 10_000 ether);
+        vm.prank(alice);
+        liquidityPoolInstance.deposit{value: 10_000 ether}();
+        uint256 tvl = liquidityPoolInstance.getTotalPooledEther();
+        uint256 delta = bound(rebaseSeed, 1 gwei, tvl / 20);
+        _rebaseUncapped(int128(uint128(delta)));
+        assertTrue(liquidityPoolInstance.amountForShare(1 ether) != 1 ether, "rate moved");
+
+        vm.deal(bob, amount + 2 ether);
+        vm.startPrank(bob);
+        liquidityPoolInstance.deposit{value: amount + 2 ether}();
+        eETHInstance.approve(address(liquidityPoolInstance), amount);
+        uint256 userSharesBefore = eETHInstance.shares(bob);
+        uint256 nftSharesBefore = eETHInstance.shares(address(withdrawRequestNFTInstance));
+        uint256 wholeRequestShares = liquidityPoolInstance.sharesForAmount(amount);
+        uint256[] memory ids = liquidityPoolInstance.requestWithdraw(bob, amount);
+        vm.stopPrank();
+
+        uint256 sumShares;
+        for (uint256 i = 0; i < ids.length; i++) {
+            sumShares += withdrawRequestNFTInstance.getRequest(ids[i]).shareOfEEth;
+        }
+        uint256 debited = userSharesBefore - eETHInstance.shares(bob);
+        uint256 nftReceived = eETHInstance.shares(address(withdrawRequestNFTInstance)) - nftSharesBefore;
+
+        assertEq(debited, sumShares, "user shares debited == sum(shareOfEEth)");
+        assertEq(nftReceived, sumShares, "NFT shares received == sum(shareOfEEth)");
+        assertLe(sumShares, wholeRequestShares, "chunking never debits more than the whole request");
+        assertApproxEqAbs(sumShares, wholeRequestShares, ids.length, "per-chunk flooring loses < 1 share per chunk");
+    }
+
+    /// @dev requestWithdrawWithPermit splits an above-max amount like requestWithdraw and returns every id.
+    function test_requestWithdrawWithPermit_aboveMax_returnsAllIds() public {
+        uint256 max = liquidityPoolInstance.maxWithdrawAmount();
+        uint256 amount = 2 * max + 500 ether;
+        vm.deal(alice, amount + 1 ether);
+        vm.startPrank(alice);
+        liquidityPoolInstance.deposit{value: amount + 1 ether}();
+        ILiquidityPool.PermitInput memory permitInput = createPermitInput(
+            2, address(liquidityPoolInstance), amount, eETHInstance.nonces(alice), 2**256 - 1, eETHInstance.DOMAIN_SEPARATOR()
+        );
+        uint256 nextIdBefore = withdrawRequestNFTInstance.nextRequestId();
+        uint256[] memory ids = liquidityPoolInstance.requestWithdrawWithPermit(alice, amount, permitInput);
+        vm.stopPrank();
+
+        assertEq(ids.length, 3, "chunk count");
+        assertEq(withdrawRequestNFTInstance.nextRequestId(), nextIdBefore + 3, "every created request is returned");
+        uint256 total;
+        for (uint256 i = 0; i < ids.length; i++) {
+            assertEq(ids[i], nextIdBefore + i, "consecutive ids");
+            assertEq(withdrawRequestNFTInstance.ownerOf(ids[i]), alice, "recipient owns each request");
+            total += withdrawRequestNFTInstance.getRequest(ids[i]).amountOfEEth;
+        }
+        assertEq(withdrawRequestNFTInstance.getRequest(ids[2]).amountOfEEth, 500 ether, "remainder chunk");
+        assertEq(total, amount, "chunks sum to amount");
+        assertEq(eETHInstance.allowance(alice, address(liquidityPoolInstance)), 0, "permit allowance fully used");
+    }
 }
