@@ -243,6 +243,14 @@ contract ValidatorFlowsIntegrationTest is TestSetup, Deployed {
 
         (IStakingManager.DepositData memory depositData, uint256 bidId, address etherFiNode) = _prepareSingleValidator(spawner);
 
+        // The approval task sends validatorSizeWei (1901 ETH on mainnet) out of the LP; deposit it so
+        // the test does not depend on the live LP balance at the fork block.
+        address funder = vm.addr(0xF00D);
+        uint256 fundAmount = liquidityPoolInstance.validatorSizeWei();
+        vm.deal(funder, fundAmount);
+        vm.prank(funder);
+        liquidityPoolInstance.deposit{value: fundAmount}();
+
         vm.prank(spawner);
         liquidityPoolInstance.batchRegister(_toArray(depositData), _toArrayU256(bidId), etherFiNode);
 

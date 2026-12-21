@@ -694,6 +694,29 @@ contract EETHTest is TestSetup {
         eETHInstance.seizeBlacklistedFunds(alice, seizeRecipient);
     }
 
+    /// Pins the seizure gate: any mix of roles other than UPGRADE_TIMELOCK_ROLE reverts, and a
+    /// holder of only UPGRADE_TIMELOCK_ROLE succeeds.
+    function testFuzz_EETH_seize_onlyUpgradeTimelock(address caller, uint16 roleMask) public {
+        _assumeRoleless(caller);
+        bytes32 upgradeTimelockRole = roleRegistryInstance.UPGRADE_TIMELOCK_ROLE();
+        _grantRoleMask(caller, roleMask, upgradeTimelockRole);
+
+        _aliceWithEEth(1 ether);
+        vm.prank(owner);
+        blacklisterInstance.blacklistUser(alice);
+        uint256 aliceShares = eETHInstance.shares(alice);
+
+        vm.prank(caller);
+        vm.expectRevert(RoleRegistry.OnlyUpgradeTimelock.selector);
+        eETHInstance.seizeBlacklistedFunds(alice, seizeRecipient);
+
+        address upgradeTimelockOnly = makeAddr("upgradeTimelockOnly");
+        _grantSingleRole(upgradeTimelockOnly, upgradeTimelockRole);
+        vm.prank(upgradeTimelockOnly);
+        eETHInstance.seizeBlacklistedFunds(alice, seizeRecipient);
+        assertEq(eETHInstance.shares(seizeRecipient), aliceShares);
+    }
+
     function test_EETH_seizeBlacklistedFunds_revertsWhenUserNotBlacklisted() public {
         _aliceWithEEth(1 ether);
 
@@ -709,6 +732,37 @@ contract EETHTest is TestSetup {
         vm.prank(owner);
         vm.expectRevert(abi.encodeWithSelector(EETH.UserNotBlacklisted.selector, alice));
         eETHInstance.seizeBlacklistedFunds(alice, seizeRecipient);
+    }
+
+    /// @dev The guardian's blacklistUserUntil lasts BLACKLIST_DURATION (3 days). Once it lapses the
+    ///      user is no longer blacklisted, so the seizure window closes with it.
+    function test_seize_afterTimedBlacklistExpires_reverts() public {
+        _aliceWithEEth(1 ether);
+        address guardian = makeAddr("guardian");
+        bytes32 guardianRole = roleRegistryInstance.GUARDIAN_ROLE();
+        vm.prank(owner);
+        roleRegistryInstance.grantRole(guardianRole, guardian);
+
+        vm.prank(guardian);
+        blacklisterInstance.blacklistUserUntil(alice);
+        assertEq(blacklisterInstance.BLACKLIST_DURATION(), 3 days);
+
+        // still seizable one second before expiry
+        vm.warp(block.timestamp + 3 days - 1);
+        uint256 snap = vm.snapshotState();
+        vm.prank(owner);
+        eETHInstance.seizeBlacklistedFunds(alice, seizeRecipient);
+        vm.revertToState(snap);
+
+        // Blacklister.isBlacklisted is `until > block.timestamp`, so it lapses at exactly 3 days
+        vm.warp(block.timestamp + 1);
+        assertFalse(blacklisterInstance.isBlacklisted(alice));
+        uint256 sharesBefore = eETHInstance.shares(alice);
+
+        vm.prank(owner);
+        vm.expectRevert(abi.encodeWithSelector(EETH.UserNotBlacklisted.selector, alice));
+        eETHInstance.seizeBlacklistedFunds(alice, seizeRecipient);
+        assertEq(eETHInstance.shares(alice), sharesBefore, "balance untouched");
     }
 
     function test_EETH_seizeBlacklistedFunds_revertsForBadRecipient() public {

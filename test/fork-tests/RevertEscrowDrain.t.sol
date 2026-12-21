@@ -224,8 +224,8 @@ contract RevertEscrowDrainTest is Test, Deployed {
         (uint256 id, address owner) = _findClaimable(wrn, 0);
         require(id != 0, "no claimable request");
 
-        // Pause the WRN via OPERATION_MULTISIG_ROLE.
-        _grantSelf(wrn.roleRegistry().OPERATION_MULTISIG_ROLE());
+        // Pause the WRN via SUPER_GUARDIAN_ROLE (indefinite pause moved to the super guardian).
+        _grantSelf(wrn.roleRegistry().SUPER_GUARDIAN_ROLE());
         wrn.pause();
         assertTrue(wrn.paused(), "precondition: WRN paused");
 
@@ -249,8 +249,8 @@ contract RevertEscrowDrainTest is Test, Deployed {
 
         uint256 lockedBefore = wrn.ethAmountLockedForWithdrawal();
 
-        // Blacklist the request owner (blacklistUser is onlyOperatingMultisig on the harness blacklister).
-        _grantSelf(RoleRegistry(ROLE_REGISTRY).OPERATION_MULTISIG_ROLE());
+        // Blacklist the request owner (blacklistUser is onlySuperGuardian).
+        _grantSelf(RoleRegistry(ROLE_REGISTRY).SUPER_GUARDIAN_ROLE());
         blacklister.blacklistUser(owner);
 
         // The claim reverts with the SPECIFIC blacklist error (not just any revert) — escrow

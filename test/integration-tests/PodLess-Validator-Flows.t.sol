@@ -248,6 +248,17 @@ contract PodLessValidatorFlowsIntegrationTest is TestSetup, Deployed {
         liquidityPoolInstance.registerValidatorSpawner(spawner);
     }
 
+    /// @dev The oracle leg sends validatorSizeWei (1901 ETH on mainnet) out of the LP, and the live LP
+    ///      balance moves with deposits and withdrawals. Deposit a full validator's worth so the test
+    ///      never depends on whatever liquidity mainnet holds at the fork block.
+    function _fundLiquidityPool() internal {
+        address funder = vm.addr(0xF00D);
+        uint256 amount = liquidityPoolInstance.validatorSizeWei();
+        vm.deal(funder, amount);
+        vm.prank(funder);
+        liquidityPoolInstance.deposit{value: amount}();
+    }
+
     /// @dev Builds 1-ETH deposit data against whatever the node's credential target is.
     function _buildCreationDepositData(address etherFiNode)
         internal
@@ -274,6 +285,7 @@ contract PodLessValidatorFlowsIntegrationTest is TestSetup, Deployed {
         returns (address etherFiNode, uint256 outDelta)
     {
         uint256 bidId = _whitelistSpawnerAndBid(spawner);
+        _fundLiquidityPool();
 
         vm.prank(OPERATING_TIMELOCK);
         etherFiNode = stakingManagerInstance.instantiateEtherFiNode(createEigenPod);

@@ -421,4 +421,62 @@ contract EtherFiRestakerTest is TestSetup {
         vm.expectRevert(abi.encodeWithSelector(PausableUntil.ContractPausedUntil.selector, until));
         etherFiRestakerInstance.delegateTo(avsOperator, signature, 0x0);
     }
+
+    /// @dev The super guardian's indefinite pause() blocks delegateTo too, and the timelock can
+    ///      delegate again once it is lifted.
+    function test_delegateTo_blockedWhileIndefinitelyPaused() public {
+        address timelock = makeAddr("timelockOnly");
+        address superGuardian = makeAddr("superGuardianOnly");
+        _grant(roleRegistryInstance.OPERATION_TIMELOCK_ROLE(), timelock);
+        _grant(roleRegistryInstance.SUPER_GUARDIAN_ROLE(), superGuardian);
+        _undelegateIfDelegated();
+        ISignatureUtilsMixinTypes.SignatureWithExpiry memory signature = _delegateSignature();
+
+        vm.prank(superGuardian);
+        etherFiRestakerInstance.pause();
+        assertTrue(etherFiRestakerInstance.paused());
+        assertEq(etherFiRestakerInstance.pausedUntil(), 0, "no timed pause involved");
+
+        vm.prank(timelock);
+        vm.expectRevert(Pausable.ContractPaused.selector);
+        etherFiRestakerInstance.delegateTo(avsOperator, signature, 0x0);
+        assertFalse(etherFiRestakerInstance.isDelegated(), "still undelegated");
+
+        vm.prank(superGuardian);
+        etherFiRestakerInstance.unpause();
+        vm.prank(timelock);
+        etherFiRestakerInstance.delegateTo(avsOperator, signature, 0x0);
+        assertTrue(etherFiRestakerInstance.isDelegated());
+    }
+}
+
+/// @notice Non-fork role gates on EtherFiRestaker. The local deployment wires a no-op
+///         MockDelegationManager, so only the access control is exercised, not EigenLayer.
+contract EtherFiRestakerGatesTest is TestSetup {
+    function setUp() public {
+        setUpTests();
+    }
+
+    /// Pins delegateTo to OPERATION_TIMELOCK_ROLE: any mix of the other roles, including the
+    /// operating multisig, reverts; a holder of only the operating timelock role succeeds.
+    function testFuzz_restaker_delegateTo_onlyOperatingTimelock(address caller, uint16 roleMask, address operator) public {
+        _assumeRoleless(caller);
+        bytes32 operatingTimelockRole = roleRegistryInstance.OPERATION_TIMELOCK_ROLE();
+        _grantRoleMask(caller, roleMask, operatingTimelockRole);
+        ISignatureUtilsMixinTypes.SignatureWithExpiry memory signature =
+            ISignatureUtilsMixinTypes.SignatureWithExpiry({signature: hex"", expiry: 0});
+
+        vm.prank(caller);
+        vm.expectRevert(RoleRegistry.OnlyOperatingTimelock.selector);
+        etherFiRestakerInstance.delegateTo(operator, signature, 0x0);
+
+        address operatingTimelockOnly = makeAddr("operatingTimelockOnly");
+        _grantSingleRole(operatingTimelockOnly, operatingTimelockRole);
+        vm.expectCall(
+            address(eigenLayerDelegationManager),
+            abi.encodeCall(IDelegationManager.delegateTo, (operator, signature, bytes32(0)))
+        );
+        vm.prank(operatingTimelockOnly);
+        etherFiRestakerInstance.delegateTo(operator, signature, 0x0);
+    }
 }

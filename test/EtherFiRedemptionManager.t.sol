@@ -36,6 +36,12 @@ contract EtherFiRedemptionManagerTest is TestSetup {
         // revert with StalePriceFeed(). Pin a fresh, ~1:1 answer so the staleness
         // and deviation guards pass. Mirrors _mockFreshStEthFeed() in Liquifier.t.sol.
         _mockFreshStEthFeed();
+
+        // vm.addr keys are public, so on mainnet these EOAs carry EIP-7702 delegations to sweepers
+        // that forward any ETH they receive. Clear the code so redemptions land in the test actor.
+        vm.etch(user, bytes(""));
+        vm.etch(alice, bytes(""));
+        vm.etch(bob, bytes(""));
     }
 
     /// On a realistic mainnet fork the live stETH/ETH feed has a ~24h heartbeat and,
@@ -520,6 +526,100 @@ contract EtherFiRedemptionManagerTest is TestSetup {
 
         vm.prank(limitLoosener);
         etherFiRedemptionManagerInstance.setLowWatermarkInBpsOfTvl(100, ETH_ADDRESS);
+    }
+
+    /// Pins the direction gate on the three limit setters, for ETH and the stETH token, with a
+    /// caller holding exactly the fuzzed roles. Capacity and refill rate are compared in bucket
+    /// units (amount / 1e12, rounded down), so a raise smaller than one unit is not a loosening.
+    /// The low watermark is inverted: raising it tightens (multisig), lowering it loosens (timelock).
+    function testFuzz_erm_limitSetters_directionGate(
+        address caller,
+        uint8 roleSet,
+        uint8 setter,
+        bool useStEth,
+        uint256 oldValue,
+        uint256 newValue,
+        uint256 nearDelta
+    ) public {
+        _assumeRoleless(caller);
+        (bool hasTimelock, bool hasMultisig) = _grantLimitRoleSet(caller, bound(roleSet, 0, 3));
+        setter = uint8(bound(setter, 0, 2));
+        address token = useStEth ? address(etherFiRedemptionManagerInstance.lido()) : ETH_ADDRESS;
+
+        if (setter == 2) {
+            _ermWatermarkGateCase(caller, token, oldValue, newValue, hasTimelock, hasMultisig);
+            return;
+        }
+
+        // _convertToBucketUnit reverts at or above type(uint64).max * 1e12, before the gate
+        uint256 maxAmount = uint256(type(uint64).max) * ERM_BUCKET_SCALE - 1;
+        oldValue = bound(oldValue, 0, maxAmount);
+        // half the runs land within one bucket unit of the old value to hit the rounding edge
+        if (nearDelta % 2 == 0) {
+            uint256 shifted = oldValue + bound(nearDelta, 0, 2 * ERM_BUCKET_SCALE);
+            newValue = shifted < ERM_BUCKET_SCALE ? 0 : shifted - ERM_BUCKET_SCALE;
+            if (newValue > maxAmount) newValue = maxAmount;
+        } else {
+            newValue = bound(newValue, 0, maxAmount);
+        }
+        _ermBucketGateCase(caller, token, setter == 0, oldValue, newValue, hasTimelock, hasMultisig);
+    }
+
+    uint256 constant ERM_BUCKET_SCALE = 1e12;
+
+    function _ermSetBucketValue(bool isCapacity, uint256 value, address token) internal {
+        if (isCapacity) etherFiRedemptionManagerInstance.setCapacity(value, token);
+        else etherFiRedemptionManagerInstance.setRefillRatePerSecond(value, token);
+    }
+
+    function _ermBucketValue(bool isCapacity, address token) internal view returns (uint64) {
+        (BucketLimiter.Limit memory limit,,,) = etherFiRedemptionManagerInstance.tokenToRedemptionInfo(token);
+        return isCapacity ? limit.capacity : limit.refillRate;
+    }
+
+    function _ermBucketGateCase(
+        address caller,
+        address token,
+        bool isCapacity,
+        uint256 oldValue,
+        uint256 newValue,
+        bool hasTimelock,
+        bool hasMultisig
+    ) internal {
+        uint64 oldUnits = uint64(oldValue / ERM_BUCKET_SCALE);
+        uint64 newUnits = uint64(newValue / ERM_BUCKET_SCALE);
+
+        vm.prank(owner); // holds both roles, so it sets the starting value whatever the direction
+        _ermSetBucketValue(isCapacity, oldValue, token);
+        assertEq(_ermBucketValue(isCapacity, token), oldUnits, "stored in bucket units, rounded down");
+
+        bool allowed = _expectLimitGate(newUnits > oldUnits, hasTimelock, hasMultisig);
+        vm.prank(caller);
+        _ermSetBucketValue(isCapacity, newValue, token);
+        assertEq(_ermBucketValue(isCapacity, token), allowed ? newUnits : oldUnits);
+    }
+
+    function _ermWatermarkGateCase(
+        address caller,
+        address token,
+        uint256 oldValue,
+        uint256 newValue,
+        bool hasTimelock,
+        bool hasMultisig
+    ) internal {
+        // values above the cap revert ExceedsMaxLowWatermark before the gate
+        uint256 maxBps = etherFiRedemptionManagerInstance.maxLowWatermarkInBpsOfTvl();
+        uint16 oldBps = uint16(bound(oldValue, 0, maxBps));
+        uint16 newBps = uint16(bound(newValue, 0, maxBps));
+
+        vm.prank(owner);
+        etherFiRedemptionManagerInstance.setLowWatermarkInBpsOfTvl(oldBps, token);
+
+        bool allowed = _expectLimitGate(newBps < oldBps, hasTimelock, hasMultisig);
+        vm.prank(caller);
+        etherFiRedemptionManagerInstance.setLowWatermarkInBpsOfTvl(newBps, token);
+        (,,, uint16 stored) = etherFiRedemptionManagerInstance.tokenToRedemptionInfo(token);
+        assertEq(stored, allowed ? newBps : oldBps);
     }
 
     function test_mainnet_redeem_eEth() public {
@@ -1401,7 +1501,7 @@ contract EtherFiRedemptionManagerTest is TestSetup {
         liquidityPoolInstance.deposit{value: 100 ether}();
         vm.stopPrank();
 
-        // Pause the contract — PROTOCOL_PAUSER consolidated into OPERATION_MULTISIG_ROLE.
+        // Pause the contract: PROTOCOL_PAUSER consolidated into SUPER_GUARDIAN_ROLE.
         bytes32 PAUSER_ROLE = roleRegistryInstance.SUPER_GUARDIAN_ROLE();
         address pauser = vm.addr(2000);
         vm.prank(roleRegistryInstance.owner());
@@ -1420,8 +1520,8 @@ contract EtherFiRedemptionManagerTest is TestSetup {
         etherFiRedemptionManagerInstance.redeemWeEth(10 ether, user, ETH_ADDRESS);
         vm.stopPrank();
 
-        // Unpause the contract — PROTOCOL_UNPAUSER consolidated into OPERATION_MULTISIG_ROLE.
-        bytes32 UNPAUSER_ROLE = roleRegistryInstance.OPERATION_MULTISIG_ROLE();
+        // Unpause the contract: PROTOCOL_UNPAUSER consolidated into SUPER_GUARDIAN_ROLE.
+        bytes32 UNPAUSER_ROLE = roleRegistryInstance.SUPER_GUARDIAN_ROLE();
         address unpauser = vm.addr(2001);
         vm.prank(roleRegistryInstance.owner());
         roleRegistryInstance.grantRole(UNPAUSER_ROLE, unpauser);
@@ -2341,6 +2441,78 @@ contract EtherFiRedemptionManagerTest is TestSetup {
         assertApproxEqAbs(stEth.balanceOf(user) - stEthBefore, 1 ether, 5);
         assertEq(eETHInstance.balanceOf(address(etherFiRedemptionManagerInstance.treasury())), treasuryBefore);
         assertApproxEqAbs(totalSharesBefore - eETHInstance.totalShares(), shares, 1);
+    }
+
+    /// @dev ETH output (non-fork): previewRedeemFor(caller, sharesForAmount(amount), ETH) matches the ETH the
+    ///      caller receives from redeemEEth, for exempt and non-exempt callers alike (the stETH exemption
+    ///      never applies to ETH), at a rate != 1. The two paths round differently (redeem floors the
+    ///      post-fee shares, preview rounds the fee up on the ETH amount), so they may differ by a few wei;
+    ///      an exact-match run found the received amount 1 wei below the preview. Tolerance: 2 wei.
+    function testFuzz_previewRedeemFor_matchesRedeem(uint256 amount, uint16 exitFeeBps, uint256 rebase, bool exempt) public {
+        amount = bound(amount, 0.01 ether, 50 ether);
+        exitFeeBps = uint16(bound(uint256(exitFeeBps), 0, etherFiRedemptionManagerInstance.maxExitFeeInBps()));
+
+        vm.startPrank(owner);
+        etherFiRedemptionManagerInstance.setExitFeeBasisPoints(exitFeeBps, ETH_ADDRESS);
+        etherFiRedemptionManagerInstance.setExitFeeSplitToTreasuryInBps(5_000, ETH_ADDRESS);
+        etherFiRedemptionManagerInstance.setLowWatermarkInBpsOfTvl(0, ETH_ADDRESS);
+        etherFiRedemptionManagerInstance.setCapacity(100 ether, ETH_ADDRESS);
+        etherFiRedemptionManagerInstance.setRefillRatePerSecond(100 ether, ETH_ADDRESS);
+        vm.stopPrank();
+        if (exempt) _exemptForStEth(user);
+        vm.warp(block.timestamp + 1);
+
+        vm.deal(user, 200 ether);
+        vm.prank(user);
+        liquidityPoolInstance.deposit{value: 200 ether}();
+        _rebaseUncapped(int128(uint128(bound(rebase, 1 gwei, 20 ether))));
+
+        uint256 shares = liquidityPoolInstance.sharesForAmount(amount);
+        uint256 preview = etherFiRedemptionManagerInstance.previewRedeemFor(user, shares, ETH_ADDRESS);
+        assertEq(preview, etherFiRedemptionManagerInstance.previewRedeem(shares, ETH_ADDRESS), "exemption never applies to ETH");
+
+        vm.startPrank(user);
+        eETHInstance.approve(address(etherFiRedemptionManagerInstance), amount);
+        uint256 ethBefore = user.balance;
+        etherFiRedemptionManagerInstance.redeemEEth(amount, user, ETH_ADDRESS);
+        vm.stopPrank();
+
+        assertApproxEqAbs(user.balance - ethBefore, preview, 2, "preview == ETH received (rounding only)");
+    }
+
+    /// @dev Fork: an exempt caller redeeming weETH for stETH pays no exit fee; previewRedeemFor shows the
+    ///      fee-free amount and the treasury receives nothing.
+    function test_redeemWeEth_exemptCallerPaysNoFeeForStEth() public {
+        address lidoToken = _setupStEthRedemption();
+        vm.prank(op_admin);
+        etherFiRedemptionManagerInstance.setExitFeeBasisPoints(30, lidoToken);
+        _exemptForStEth(user);
+
+        vm.startPrank(user);
+        eETHInstance.approve(address(weEthInstance), 1 ether);
+        uint256 weEthAmount = weEthInstance.wrap(1 ether);
+        IERC20(address(weEthInstance)).approve(address(etherFiRedemptionManagerInstance), weEthAmount);
+        vm.stopPrank();
+
+        uint256 eEthAmount = weEthInstance.getEETHByWeETH(weEthAmount);
+        uint256 shares = liquidityPoolInstance.sharesForAmount(eEthAmount);
+        uint256 preview = etherFiRedemptionManagerInstance.previewRedeemFor(user, shares, lidoToken);
+        assertEq(preview, liquidityPoolInstance.amountForShare(shares), "preview is fee-free for the exempt caller");
+        assertLt(etherFiRedemptionManagerInstance.previewRedeem(shares, lidoToken), preview, "a non-exempt caller would pay");
+
+        address treasury = address(etherFiRedemptionManagerInstance.treasury());
+        uint256 treasuryBefore = eETHInstance.balanceOf(treasury);
+        uint256 stEthBefore = stEth.balanceOf(user);
+        uint256 totalSharesBefore = eETHInstance.totalShares();
+
+        vm.prank(user);
+        etherFiRedemptionManagerInstance.redeemWeEth(weEthAmount, user, lidoToken);
+
+        // stETH transfers round down by 1-2 wei
+        assertApproxEqAbs(stEth.balanceOf(user) - stEthBefore, preview, 5, "stETH received == fee-free preview");
+        assertEq(eETHInstance.balanceOf(treasury), treasuryBefore, "no treasury fee");
+        assertApproxEqAbs(totalSharesBefore - eETHInstance.totalShares(), shares, 1, "only the redeemed shares burn");
+        assertEq(weEthInstance.balanceOf(user), 0, "weETH pulled");
     }
 
     function test_redeemEEth_exemptReceiverDoesNotWaiveCallerFee() public {

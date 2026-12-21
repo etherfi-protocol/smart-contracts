@@ -19,6 +19,9 @@ import "./handlers/FrozenRateWithdrawalHandler.sol";
 ///         - (F-022) Tolerance boundary explicit fuzz op.
 ///         - (F-026) invalidate / validate / seize state transitions exercised.
 ///         - (F-027) Cancel exercises both pending and finalized branches.
+///         - (PR #503) WRN requests may exceed maxWithdrawAmount and the
+///           handler moves min / max, so split requests are tracked chunk by
+///           chunk and every solvency invariant below covers them.
 ///
 /// forge-config: default.invariant.runs = 256
 /// forge-config: default.invariant.depth = 64
@@ -132,6 +135,22 @@ contract FrozenRateWithdrawalInvariantTest is TestSetup {
     }
 
     // =====================================================================
+    // SPLIT WITHDRAWALS (PR #503)
+    // =====================================================================
+
+    /// @dev Requests above maxWithdrawAmount return ceil(amount / max) consecutive ids whose
+    ///      amounts sum to the request, each in [min, max] while max >= 2 * min (below min is a
+    ///      documented edge when max < 2 * min, counted not flagged), and whose shareOfEEth sum
+    ///      equals both the requester's share debit and the WRN's share credit.
+    function invariant_split_withdrawals_conserve_amount_and_shares() public view {
+        assertFalse(handler.ghost_splitCountMismatch(), "split: chunk count != ceil(amount / max)");
+        assertFalse(handler.ghost_splitSumMismatch(), "split: chunks do not sum to the requested amount");
+        assertFalse(handler.ghost_splitChunkOutOfBounds(), "split: chunk outside [min, max] with max >= 2 * min");
+        assertFalse(handler.ghost_splitIdsNotConsecutive(), "split: returned ids not consecutive");
+        assertFalse(handler.ghost_splitSharesMismatch(), "split: shares debited / credited != sum(shareOfEEth)");
+    }
+
+    // =====================================================================
     // PQ STATE MACHINE
     // =====================================================================
 
@@ -179,6 +198,9 @@ contract FrozenRateWithdrawalInvariantTest is TestSetup {
 
     function invariant_call_coverage_summary() public {
         emit log_named_uint("wrn_req                  ", handler.callCounts("wrn_req"));
+        emit log_named_uint("wrn_req_split            ", handler.callCounts("wrn_req_split"));
+        emit log_named_uint("wrn_req_below_min_edge   ", handler.callCounts("wrn_req_below_min_edge"));
+        emit log_named_uint("set_withdraw_bounds      ", handler.callCounts("set_withdraw_bounds"));
         emit log_named_uint("wrn_finalize             ", handler.callCounts("wrn_finalize"));
         emit log_named_uint("wrn_claim                ", handler.callCounts("wrn_claim"));
         emit log_named_uint("wrn_xfer                 ", handler.callCounts("wrn_xfer"));
