@@ -171,3 +171,106 @@ interface IERC1155Like {
 interface IERC20Like {
     function balanceOf(address account) external view returns (uint256);
 }
+
+/// @notice Full membership wind-down on a mainnet fork: upgrade, force-exit every live NFT, then sweep.
+/// @dev Pinned to block 26,679,155 (21 Dec 2026). test/fixtures/membership-live-nfts.json lists the 1,353 NFTs live
+///      at that block, rebuilt from every MembershipNFT transfer log since deployment. Old withdrawals left a few
+///      thousand wei of orphan vault shares in each tier, so the sweep must tolerate them. Needs an archive RPC.
+contract MembershipWindDownForkTest is Test {
+    address constant MM_PROXY       = 0x3d320286E014C3e1ce99Af6d6B00f0C1D63E3000;
+    address constant MNFT_PROXY     = 0xb49e4420eA6e35F98060Cd133842DbeA9c27e479;
+    address constant LIQUIDITY_POOL = 0x308861A430be4cce5502d0A12724771Fc6DaF216;
+    address constant EETH           = 0x35fA164735182de50811E8e2E824cFb9B6118ac2;
+    address constant ROLE_REGISTRY  = 0x62247D29B4B9BECf4BB73E0c722cf6445cfC7cE9;
+    address constant UPGRADE_TIMELOCK = 0x9f26d4C958fD811A1F59B01B86Be7dFFc9d20761;
+    uint256 constant FORK_BLOCK = 26_679_155;
+    uint256 constant BATCH = 100;
+
+    MembershipManager mm;
+    uint256[] ids;
+    address[] owners;
+
+    function setUp() public {
+        vm.selectFork(vm.createFork(vm.envString("MAINNET_RPC_URL"), FORK_BLOCK));
+        mm = MembershipManager(payable(MM_PROXY));
+
+        Blacklister blacklisterImpl = new Blacklister(ROLE_REGISTRY);
+        address blacklister = address(new UUPSProxy(address(blacklisterImpl), abi.encodeWithSignature("initialize()")));
+        MembershipManager newMmImpl = new MembershipManager(EETH, LIQUIDITY_POOL, MNFT_PROXY, ROLE_REGISTRY, blacklister);
+        MembershipNFT newMnftImpl = new MembershipNFT(LIQUIDITY_POOL, MM_PROXY, ROLE_REGISTRY, blacklister);
+        vm.startPrank(UPGRADE_TIMELOCK);
+        IUUPS(MM_PROXY).upgradeTo(address(newMmImpl));
+        IUUPS(MNFT_PROXY).upgradeTo(address(newMnftImpl));
+        vm.stopPrank();
+
+        string memory json = vm.readFile(string.concat(vm.projectRoot(), "/test/fixtures/membership-live-nfts.json"));
+        ids = vm.parseJsonUintArray(json, ".ids");
+        owners = vm.parseJsonAddressArray(json, ".owners");
+    }
+
+    function _opsMultisig() internal returns (address holder) {
+        holder = makeAddr("operatingMultisig");
+        IRoleRegistryLike registry = IRoleRegistryLike(ROLE_REGISTRY);
+        bytes32 role = registry.OPERATION_MULTISIG_ROLE();
+        address registryOwner = registry.owner();
+        vm.prank(registryOwner);
+        registry.grantRole(role, holder);
+    }
+
+    function _forceExitAll(address ops) internal {
+        for (uint256 start = 0; start < ids.length; start += BATCH) {
+            uint256 end = start + BATCH > ids.length ? ids.length : start + BATCH;
+            uint256[] memory batchIds = new uint256[](end - start);
+            address[] memory batchOwners = new address[](end - start);
+            for (uint256 i = start; i < end; i++) {
+                batchIds[i - start] = ids[i];
+                batchOwners[i - start] = owners[i];
+            }
+            vm.prank(ops);
+            mm.forceExit(batchIds, batchOwners);
+        }
+    }
+
+    function test_fork_windDown_forceExitAllThenSweep() public {
+        assertEq(ids.length, 1353, "fixture size");
+        address ops = _opsMultisig();
+        address treasury = makeAddr("treasury");
+
+        _forceExitAll(ops);
+
+        IERC1155Like nft = IERC1155Like(MNFT_PROXY);
+        for (uint256 i = 0; i < ids.length; i++) {
+            assertEq(nft.balanceOf(owners[i], ids[i]), 0, "NFT not burned");
+        }
+
+        // Every tier keeps orphan vault shares: above zero, within the bound
+        uint256 maxOrphan = mm.MAX_ORPHAN_VAULT_SHARES();
+        for (uint256 t = 0; t < 4; t++) {
+            (, uint128 totalVaultShares) = mm.tierVaults(t);
+            assertGt(totalVaultShares, 0, "expected orphan shares");
+            assertLe(totalVaultShares, maxOrphan, "orphan shares above the bound");
+        }
+
+        uint256 eEthLeft = IERC20Like(EETH).balanceOf(MM_PROXY);
+        uint256 ethLeft = MM_PROXY.balance;
+        vm.prank(ops);
+        mm.sweepRemainingFunds(treasury);
+
+        assertApproxEqAbs(IERC20Like(EETH).balanceOf(treasury), eEthLeft, 2, "eETH not swept");
+        assertEq(treasury.balance, ethLeft, "ETH not swept");
+        assertLe(IERC20Like(EETH).balanceOf(MM_PROXY), 1, "eETH left behind");
+        emit log_named_uint("swept eETH (wei)", eEthLeft);
+        emit log_named_uint("swept ETH (wei)", ethLeft);
+    }
+
+    function test_fork_windDown_sweepBlockedWhileOneNftRemains() public {
+        address ops = _opsMultisig();
+        ids.pop();
+        owners.pop();
+        _forceExitAll(ops);
+
+        vm.prank(ops);
+        vm.expectRevert(MembershipManager.TierVaultsNotEmpty.selector);
+        mm.sweepRemainingFunds(makeAddr("treasury"));
+    }
+}

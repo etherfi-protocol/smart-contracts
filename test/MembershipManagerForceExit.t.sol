@@ -29,6 +29,12 @@ contract MembershipManagerForceExitHarness is MembershipManager {
         tierVaults[_tier].totalVaultShares += _vaultShare;
         tierVaults[_tier].totalPooledEEthShares += _eEthShare;
     }
+
+    /// @dev Adds vault shares with no token behind them, as the old rounding-down withdrawals left in tier totals
+    function seedOrphan(uint8 _tier, uint128 _vaultShare, uint128 _eEthShare) external {
+        tierVaults[_tier].totalVaultShares += _vaultShare;
+        tierVaults[_tier].totalPooledEEthShares += _eEthShare;
+    }
 }
 
 contract MembershipManagerForceExitTest is TestSetup {
@@ -215,5 +221,55 @@ contract MembershipManagerForceExitTest is TestSetup {
         (bool ok4, ) = address(mm).call(abi.encodeWithSignature("claim(uint256)", 1));
         vm.stopPrank();
         assertFalse(ok1 || ok2 || ok3 || ok4, "a user exit path still exists");
+    }
+
+    // ---- orphan vault shares (sweep must not be blocked by rounding dust) ----
+
+    function test_sweepRemainingFunds_succeedsWithOrphanVaultShares() public {
+        // A few wei of vault shares with no NFT, as historical withdrawals left behind
+        mm.seedOrphan(0, 7, 7);
+        _exit(1, holderA);
+        _exit(2, holderB);
+        (, uint128 totalVaultShares) = mm.tierVaults(0);
+        assertEq(totalVaultShares, 7, "orphan shares remain after every NFT exits");
+
+        uint256 eEthLeft = eETHInstance.balanceOf(address(mm));
+        vm.prank(opsMultisig);
+        mm.sweepRemainingFunds(treasuryRecipient);
+        assertApproxEqAbs(eETHInstance.balanceOf(treasuryRecipient), eEthLeft, 1, "eETH not swept");
+    }
+
+    function test_sweepRemainingFunds_revertsAboveOrphanBound() public {
+        mm.seedOrphan(0, uint128(mm.MAX_ORPHAN_VAULT_SHARES()) + 1, 0);
+        _exit(1, holderA);
+        _exit(2, holderB);
+
+        vm.prank(opsMultisig);
+        vm.expectRevert(MembershipManager.TierVaultsNotEmpty.selector);
+        mm.sweepRemainingFunds(treasuryRecipient);
+    }
+
+    function test_sweepRemainingFunds_revertsWhileSmallestPossibleNftRemains() public {
+        // The smallest live NFT on mainnet holds about 4.7e16 vault shares; one that size must still block the sweep
+        mm.seedToken(3, 0, 4.7e16, 0);
+        _giveNft(holderA, 3);
+        _exit(1, holderA);
+        _exit(2, holderB);
+
+        vm.prank(opsMultisig);
+        vm.expectRevert(MembershipManager.TierVaultsNotEmpty.selector);
+        mm.sweepRemainingFunds(treasuryRecipient);
+    }
+
+    function testFuzz_sweepRemainingFunds_orphanBound(uint128 orphan) public {
+        uint256 maxOrphan = mm.MAX_ORPHAN_VAULT_SHARES();
+        orphan = uint128(bound(orphan, 0, 2 * maxOrphan));
+        mm.seedOrphan(0, orphan, 0);
+        _exit(1, holderA);
+        _exit(2, holderB);
+
+        vm.prank(opsMultisig);
+        if (orphan > maxOrphan) vm.expectRevert(MembershipManager.TierVaultsNotEmpty.selector);
+        mm.sweepRemainingFunds(treasuryRecipient);
     }
 }
