@@ -29,6 +29,7 @@ contract StakingManagerSizeStub {
 
 contract RoleRegistryTimelockStub {
     function onlyOperatingTimelock(address) external pure {}
+    function onlyOperatingMultisig(address) external pure {}
 }
 
 /// Differential fuzz of the report funding rules against a reference model written the way the

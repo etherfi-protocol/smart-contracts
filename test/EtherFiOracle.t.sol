@@ -2796,9 +2796,9 @@ contract EtherFiOracleTest is TestSetup {
         etherFiAdminInstance.executeValidatorApprovalTask(reportHash, report.validatorsToApprove, report.validatorFundingAmounts, pubKeys);
     }
 
-    function test_updateMaxValidatorFundingAmountPerDay_onlyOperatingTimelock() public {
-        vm.prank(makeAddr("notTheTimelock"));
-        vm.expectRevert(RoleRegistry.OnlyOperatingTimelock.selector);
+    function test_updateMaxValidatorFundingAmountPerDay_onlyOperatingMultisig() public {
+        vm.prank(makeAddr("notTheMultisig"));
+        vm.expectRevert(RoleRegistry.OnlyOperatingMultisig.selector);
         etherFiAdminInstance.updateMaxValidatorFundingAmountPerDay(1 ether);
     }
 

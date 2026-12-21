@@ -19,8 +19,9 @@ import {UUPSUpgradeable} from "@openzeppelin-upgradeable/contracts/proxy/utils/U
 /// 1. UPGRADE_TIMELOCK: upgrade EtherFiOracle, EtherFiAdmin, LiquidityPool and StakingManager in one
 ///    batch.
 /// 2. OPERATING_TIMELOCK: bump the oracle consensus version to one above the live value, so reports
-///    from nodes still on the old layout never count, and set the daily funding cap. The cap is 0
-///    after the upgrade, which only means the oracle sends empty funding lists until this runs.
+///    from nodes still on the old layout never count.
+/// Then the operating multisig sets the daily funding cap directly. The cap is 0 after the
+/// upgrade, which only means the oracle sends empty funding lists until this runs.
 /// Unpause the oracle once the new oracle nodes are deployed.
 /// Every constructor argument is read from the live proxy, so the new implementations keep the
 /// deployed wiring.
@@ -48,12 +49,14 @@ contract ValidatorFundingUpgrade is Script, Deployed {
 
         Batch memory upgrade = upgradeBatch(impls);
         Batch memory operating = operatingBatch();
+        Batch memory multisig = multisigBatch();
         console2.log("EtherFiOracle impl ", impls.oracle);
         console2.log("EtherFiAdmin impl  ", impls.admin);
         console2.log("LiquidityPool impl ", impls.liquidityPool);
         console2.log("StakingManager impl", impls.stakingManager);
         _logBatch("UPGRADE_TIMELOCK batch", upgrade);
         _logBatch("OPERATING_TIMELOCK batch", operating);
+        _logBatch("Operating multisig calls", multisig);
     }
 
     function deployImplementations() public returns (Implementations memory impls) {
@@ -86,10 +89,15 @@ contract ValidatorFundingUpgrade is Script, Deployed {
 
     /// Reads the live consensus version, so build it right before proposing.
     function operatingBatch() public view returns (Batch memory b) {
-        b = _newBatch(2);
+        b = _newBatch(1);
         uint32 nextVersion = EtherFiOracle(ETHERFI_ORACLE).consensusVersion() + 1;
         (b.targets[0], b.data[0]) = (ETHERFI_ORACLE, abi.encodeCall(EtherFiOracle.setConsensusVersion, (nextVersion)));
-        (b.targets[1], b.data[1]) = (
+    }
+
+    /// Calls the operating multisig (ETHERFI_OPERATING_ADMIN) makes directly, with no timelock.
+    function multisigBatch() public pure returns (Batch memory b) {
+        b = _newBatch(1);
+        (b.targets[0], b.data[0]) = (
             ETHERFI_ADMIN, abi.encodeCall(EtherFiAdmin.updateMaxValidatorFundingAmountPerDay, (VALIDATOR_FUNDING_CAP_PER_DAY))
         );
     }
