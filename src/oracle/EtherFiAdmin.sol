@@ -551,6 +551,8 @@ contract EtherFiAdmin is Initializable, DeprecatedOZOwnable, UUPSUpgradeable, Ro
      */
     function _validateValidatorApprovals(IEtherFiOracle.OracleReport calldata _report, uint256 elapsedTime) internal view returns (bytes4) {
         if (_report.validatorFundingAmounts.length != _report.validatorsToApprove.length) return ValidatorFundingLengthMismatch.selector;
+        // Most reports fund nobody: skip the StakingManager reads and the cap for them.
+        if (_report.validatorsToApprove.length == 0) return bytes4(0);
         uint256 minAmount = stakingManager.MIN_FUNDING_AMOUNT();
         uint256 maxAmount = stakingManager.MAX_VALIDATOR_SIZE_WEI();
         uint256 totalFunding = 0;

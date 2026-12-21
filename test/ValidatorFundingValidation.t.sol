@@ -291,6 +291,26 @@ contract ValidatorFundingValidationTest is Test {
         assertTrue(ok);
     }
 
+    /// A report that funds nobody returns before reading StakingManager's bounds.
+    function test_emptyReportSkipsStakingManagerReads() public {
+        address sm = address(harness.stakingManager());
+        vm.expectCall(sm, abi.encodeWithSignature("MIN_FUNDING_AMOUNT()"), 0);
+        vm.expectCall(sm, abi.encodeWithSignature("MAX_VALIDATOR_SIZE_WEI()"), 0);
+        (bool ok,) = harness.validateValidatorApprovals(_report(new uint256[](0), new uint256[](0)), 12);
+        assertTrue(ok);
+    }
+
+    /// A report that funds someone still reads them, once each.
+    function test_fundingReportReadsStakingManagerBoundsOnce() public {
+        address sm = address(harness.stakingManager());
+        harness.setCapUnchecked(1_000_000 ether);
+        (uint256[] memory ids, uint256[] memory amounts) = _one(_hashId(1), 31 ether);
+        vm.expectCall(sm, abi.encodeWithSignature("MIN_FUNDING_AMOUNT()"), 1);
+        vm.expectCall(sm, abi.encodeWithSignature("MAX_VALIDATOR_SIZE_WEI()"), 1);
+        (bool ok,) = harness.validateValidatorApprovals(_report(ids, amounts), 1 days);
+        assertTrue(ok);
+    }
+
     function test_duplicateIdRejected() public {
         uint256[] memory ids = new uint256[](2);
         (ids[0], ids[1]) = (_hashId(1), _hashId(1));
