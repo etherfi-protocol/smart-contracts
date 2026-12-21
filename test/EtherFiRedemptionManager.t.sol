@@ -36,6 +36,12 @@ contract EtherFiRedemptionManagerTest is TestSetup {
         // revert with StalePriceFeed(). Pin a fresh, ~1:1 answer so the staleness
         // and deviation guards pass. Mirrors _mockFreshStEthFeed() in Liquifier.t.sol.
         _mockFreshStEthFeed();
+
+        // vm.addr keys are public, so on mainnet these EOAs carry EIP-7702 delegations to sweepers
+        // that forward any ETH they receive. Clear the code so redemptions land in the test actor.
+        vm.etch(user, bytes(""));
+        vm.etch(alice, bytes(""));
+        vm.etch(bob, bytes(""));
     }
 
     /// On a realistic mainnet fork the live stETH/ETH feed has a ~24h heartbeat and,
@@ -1495,7 +1501,7 @@ contract EtherFiRedemptionManagerTest is TestSetup {
         liquidityPoolInstance.deposit{value: 100 ether}();
         vm.stopPrank();
 
-        // Pause the contract — PROTOCOL_PAUSER consolidated into OPERATION_MULTISIG_ROLE.
+        // Pause the contract: PROTOCOL_PAUSER consolidated into SUPER_GUARDIAN_ROLE.
         bytes32 PAUSER_ROLE = roleRegistryInstance.SUPER_GUARDIAN_ROLE();
         address pauser = vm.addr(2000);
         vm.prank(roleRegistryInstance.owner());
@@ -1514,8 +1520,8 @@ contract EtherFiRedemptionManagerTest is TestSetup {
         etherFiRedemptionManagerInstance.redeemWeEth(10 ether, user, ETH_ADDRESS);
         vm.stopPrank();
 
-        // Unpause the contract — PROTOCOL_UNPAUSER consolidated into OPERATION_MULTISIG_ROLE.
-        bytes32 UNPAUSER_ROLE = roleRegistryInstance.OPERATION_MULTISIG_ROLE();
+        // Unpause the contract: PROTOCOL_UNPAUSER consolidated into SUPER_GUARDIAN_ROLE.
+        bytes32 UNPAUSER_ROLE = roleRegistryInstance.SUPER_GUARDIAN_ROLE();
         address unpauser = vm.addr(2001);
         vm.prank(roleRegistryInstance.owner());
         roleRegistryInstance.grantRole(UNPAUSER_ROLE, unpauser);
