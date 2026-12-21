@@ -65,8 +65,29 @@ contract OracleFundingE2ETest is PodLessValidatorFlowsIntegrationTest {
         return free - (free % 1 gwei);
     }
 
+    /// @dev Tops the LP up with a deposit when the fork block holds less free ETH than a test needs.
+    function _ensureFreeLpEth(uint256 amount) internal {
+        uint256 free = _freeLpEthGwei();
+        if (free >= amount) return;
+        address depositor = makeAddr("e2e-depositor");
+        vm.deal(depositor, amount - free + 1 ether);
+        vm.prank(depositor);
+        liquidityPoolInstance.deposit{value: amount - free + 1 ether}();
+    }
+
+    /// @dev Reports list validator ids strictly ascending; sort the validators and amounts together.
+    function _sortById(Validator[] memory vals, uint256[] memory amounts) internal view {
+        for (uint256 i = 1; i < vals.length; i++) {
+            for (uint256 j = i; j > 0 && _id(vals[j - 1]) > _id(vals[j]); j--) {
+                (vals[j - 1], vals[j]) = (vals[j], vals[j - 1]);
+                (amounts[j - 1], amounts[j]) = (amounts[j], amounts[j - 1]);
+            }
+        }
+    }
+
     /// @dev The oracle path: report -> committee consensus -> executeTasks -> executeValidatorApprovalTask.
     function _oracleFunds(Validator[] memory vals, uint256[] memory amounts) internal {
+        _sortById(vals, amounts);
         // Report windows of a day keep large fundings under the per-day cap, as in production.
         vm.roll(block.number + 7200);
         vm.warp(block.timestamp + 1 days);
@@ -142,6 +163,7 @@ contract OracleFundingE2ETest is PodLessValidatorFlowsIntegrationTest {
         uint256 amount = bound(rawAmount, 1 ether, 2048 ether);
         amount -= amount % 1 gwei;
         Validator memory v = _oneEthValidator(withPod);
+        _ensureFreeLpEth(amount);
         assertGe(_freeLpEthGwei(), amount, "fork LP holds enough free ETH");
 
         Balances memory before = _snapshot();
@@ -156,6 +178,7 @@ contract OracleFundingE2ETest is PodLessValidatorFlowsIntegrationTest {
         uint256[] memory amounts = new uint256[](2);
         amounts[0] = 1 ether;
         amounts[1] = 2048 ether;
+        _ensureFreeLpEth(2049 ether);
 
         Balances memory before = _snapshot();
         _oracleFunds(vals, amounts);
@@ -254,9 +277,10 @@ contract OracleFundingE2ETest is PodLessValidatorFlowsIntegrationTest {
         etherFiAdminInstance.executeTasks(report);
 
         Balances memory before = _snapshot();
+        bytes[] memory pubkeys = _toArrayBytes(v.pubkey);
         vm.prank(ADMIN_EOA);
-        vm.expectRevert();
-        etherFiAdminInstance.executeValidatorApprovalTask(reportHash, ids, amounts, _toArrayBytes(v.pubkey));
+        vm.expectRevert(LiquidityPool.InsufficientLiquidity.selector);
+        etherFiAdminInstance.executeValidatorApprovalTask(reportHash, ids, amounts, pubkeys);
         Balances memory after_ = _snapshot();
         assertEq(after_.lpEth, before.lpEth, "LP untouched");
         assertEq(after_.depositContractEth, before.depositContractEth, "nothing deposited");

@@ -35,13 +35,18 @@ contract ValidatorFundingTest is PreludeTest {
 
     /// @dev Registers a validator on a new pod-less node and sends its 1 ETH leg.
     function _newValidator() internal returns (Validator memory v) {
+        return _newValidator(false);
+    }
+
+    function _newValidator(bool withPod) internal returns (Validator memory v) {
         vm.deal(operator, 1 ether);
         vm.prank(operator);
         uint256 bidId = auctionManager.createBid{value: 0.1 ether}(1, 0.1 ether)[0];
 
         vm.prank(admin);
-        v.node = stakingManager.instantiateEtherFiNode(/*createEigenPod=*/ false);
-        v.creds = abi.encodePacked(bytes1(0x02), bytes11(0x0), v.node);
+        v.node = stakingManager.instantiateEtherFiNode(withPod);
+        address target = withPod ? address(IEtherFiNode(v.node).getEigenPod()) : v.node;
+        v.creds = abi.encodePacked(bytes1(0x02), bytes11(0x0), target);
         v.pubkey = vm.randomBytes(48);
         v.pubkeyHash = etherFiNodesManager.calculateValidatorPubkeyHash(v.pubkey);
         bytes memory signature = vm.randomBytes(96);
@@ -60,7 +65,7 @@ contract ValidatorFundingTest is PreludeTest {
 
     function _fund(bytes memory pubkey, uint256 amount) internal {
         IStakingManager.ValidatorFunding[] memory f = toFundings(pubkey, amount);
-        vm.prank(LiquidityPool(payable(address(liquidityPool))).etherFiAdminContract()); // ORACLE_OPERATIONS_ROLE
+        vm.prank(LiquidityPool(payable(address(liquidityPool))).etherFiAdminContract());
         liquidityPool.fundValidators(f);
     }
 
@@ -95,6 +100,41 @@ contract ValidatorFundingTest is PreludeTest {
 
         assertEq(liquidityPool.totalValueOutOfLp(), outBefore + 31 ether);
         assertEq(liquidityPool.totalValueInLp(), inBefore - 31 ether);
+    }
+
+    /// @dev Expects one deposit of `amount` to `v`'s pubkey carrying `creds`, with a zeroed signature.
+    function _expectDepositTo(Validator memory v, bytes memory creds, uint256 amount) internal {
+        bytes memory zeroSignature = new bytes(96);
+        bytes32 root = depositDataRootGenerator.generateDepositDataRoot(v.pubkey, zeroSignature, creds, amount);
+        vm.expectCall(
+            address(stakingDepositContract), amount, abi.encodeCall(IDepositContract.deposit, (v.pubkey, creds, zeroSignature, root))
+        );
+    }
+
+    /// A pod retired after the 1 ETH leg still receives the funding: the credentials baked in at
+    /// creation name the pod, and retirement changes its restaking status, not its address.
+    function test_fund_retiredPodStillReceivesFundingAtPodCredentials() public {
+        _registerOperator();
+        Validator memory v = _newValidator(true);
+        address pod = address(IEtherFiNode(v.node).getEigenPod());
+        vm.mockCall(pod, abi.encodeWithSignature("restakingDisabled()"), abi.encode(true));
+
+        _expectDepositTo(v, abi.encodePacked(bytes1(0x02), bytes11(0x0), pod), 31 ether);
+        _fund(v.pubkey, 31 ether);
+        vm.clearMockedCalls();
+    }
+
+    /// A legacy node missing from StakingManager.deployedEtherFiNodes is still funded at its own
+    /// credentials; the funding path reads the linked node directly instead of the validated resolver.
+    function test_fund_legacyNodeMissingFromDeployedSetStillFunded() public {
+        _registerOperator();
+        Validator memory v = _newValidator(false);
+        // deployedEtherFiNodes is the mapping at StakingManager slot 315.
+        vm.store(address(stakingManager), keccak256(abi.encode(v.node, uint256(315))), bytes32(0));
+        assertFalse(stakingManager.deployedEtherFiNodes(v.node));
+
+        _expectDepositTo(v, v.creds, 31 ether);
+        _fund(v.pubkey, 31 ether);
     }
 
     function test_fund_sameValidatorCanBeToppedUpAgain() public {
