@@ -2437,6 +2437,78 @@ contract EtherFiRedemptionManagerTest is TestSetup {
         assertApproxEqAbs(totalSharesBefore - eETHInstance.totalShares(), shares, 1);
     }
 
+    /// @dev ETH output (non-fork): previewRedeemFor(caller, sharesForAmount(amount), ETH) matches the ETH the
+    ///      caller receives from redeemEEth, for exempt and non-exempt callers alike (the stETH exemption
+    ///      never applies to ETH), at a rate != 1. The two paths round differently (redeem floors the
+    ///      post-fee shares, preview rounds the fee up on the ETH amount), so they may differ by a few wei;
+    ///      an exact-match run found the received amount 1 wei below the preview. Tolerance: 2 wei.
+    function testFuzz_previewRedeemFor_matchesRedeem(uint256 amount, uint16 exitFeeBps, uint256 rebase, bool exempt) public {
+        amount = bound(amount, 0.01 ether, 50 ether);
+        exitFeeBps = uint16(bound(uint256(exitFeeBps), 0, etherFiRedemptionManagerInstance.maxExitFeeInBps()));
+
+        vm.startPrank(owner);
+        etherFiRedemptionManagerInstance.setExitFeeBasisPoints(exitFeeBps, ETH_ADDRESS);
+        etherFiRedemptionManagerInstance.setExitFeeSplitToTreasuryInBps(5_000, ETH_ADDRESS);
+        etherFiRedemptionManagerInstance.setLowWatermarkInBpsOfTvl(0, ETH_ADDRESS);
+        etherFiRedemptionManagerInstance.setCapacity(100 ether, ETH_ADDRESS);
+        etherFiRedemptionManagerInstance.setRefillRatePerSecond(100 ether, ETH_ADDRESS);
+        vm.stopPrank();
+        if (exempt) _exemptForStEth(user);
+        vm.warp(block.timestamp + 1);
+
+        vm.deal(user, 200 ether);
+        vm.prank(user);
+        liquidityPoolInstance.deposit{value: 200 ether}();
+        _rebaseUncapped(int128(uint128(bound(rebase, 1 gwei, 20 ether))));
+
+        uint256 shares = liquidityPoolInstance.sharesForAmount(amount);
+        uint256 preview = etherFiRedemptionManagerInstance.previewRedeemFor(user, shares, ETH_ADDRESS);
+        assertEq(preview, etherFiRedemptionManagerInstance.previewRedeem(shares, ETH_ADDRESS), "exemption never applies to ETH");
+
+        vm.startPrank(user);
+        eETHInstance.approve(address(etherFiRedemptionManagerInstance), amount);
+        uint256 ethBefore = user.balance;
+        etherFiRedemptionManagerInstance.redeemEEth(amount, user, ETH_ADDRESS);
+        vm.stopPrank();
+
+        assertApproxEqAbs(user.balance - ethBefore, preview, 2, "preview == ETH received (rounding only)");
+    }
+
+    /// @dev Fork: an exempt caller redeeming weETH for stETH pays no exit fee; previewRedeemFor shows the
+    ///      fee-free amount and the treasury receives nothing.
+    function test_redeemWeEth_exemptCallerPaysNoFeeForStEth() public {
+        address lidoToken = _setupStEthRedemption();
+        vm.prank(op_admin);
+        etherFiRedemptionManagerInstance.setExitFeeBasisPoints(30, lidoToken);
+        _exemptForStEth(user);
+
+        vm.startPrank(user);
+        eETHInstance.approve(address(weEthInstance), 1 ether);
+        uint256 weEthAmount = weEthInstance.wrap(1 ether);
+        IERC20(address(weEthInstance)).approve(address(etherFiRedemptionManagerInstance), weEthAmount);
+        vm.stopPrank();
+
+        uint256 eEthAmount = weEthInstance.getEETHByWeETH(weEthAmount);
+        uint256 shares = liquidityPoolInstance.sharesForAmount(eEthAmount);
+        uint256 preview = etherFiRedemptionManagerInstance.previewRedeemFor(user, shares, lidoToken);
+        assertEq(preview, liquidityPoolInstance.amountForShare(shares), "preview is fee-free for the exempt caller");
+        assertLt(etherFiRedemptionManagerInstance.previewRedeem(shares, lidoToken), preview, "a non-exempt caller would pay");
+
+        address treasury = address(etherFiRedemptionManagerInstance.treasury());
+        uint256 treasuryBefore = eETHInstance.balanceOf(treasury);
+        uint256 stEthBefore = stEth.balanceOf(user);
+        uint256 totalSharesBefore = eETHInstance.totalShares();
+
+        vm.prank(user);
+        etherFiRedemptionManagerInstance.redeemWeEth(weEthAmount, user, lidoToken);
+
+        // stETH transfers round down by 1-2 wei
+        assertApproxEqAbs(stEth.balanceOf(user) - stEthBefore, preview, 5, "stETH received == fee-free preview");
+        assertEq(eETHInstance.balanceOf(treasury), treasuryBefore, "no treasury fee");
+        assertApproxEqAbs(totalSharesBefore - eETHInstance.totalShares(), shares, 1, "only the redeemed shares burn");
+        assertEq(weEthInstance.balanceOf(user), 0, "weETH pulled");
+    }
+
     function test_redeemEEth_exemptReceiverDoesNotWaiveCallerFee() public {
         address lidoToken = _setupStEthRedemption();
         vm.prank(op_admin);
