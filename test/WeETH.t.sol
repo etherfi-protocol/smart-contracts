@@ -739,6 +739,29 @@ contract WeETHTest is TestSetup {
         weEthInstance.seizeBlacklistedFunds(alice, seizeRecipient);
     }
 
+    /// Pins the seizure gate: any mix of roles other than UPGRADE_TIMELOCK_ROLE reverts, and a
+    /// holder of only UPGRADE_TIMELOCK_ROLE succeeds.
+    function testFuzz_WeETH_seize_onlyUpgradeTimelock(address caller, uint16 roleMask) public {
+        _assumeRoleless(caller);
+        bytes32 upgradeTimelockRole = roleRegistryInstance.UPGRADE_TIMELOCK_ROLE();
+        _grantRoleMask(caller, roleMask, upgradeTimelockRole);
+
+        _aliceWithWeEth(1 ether);
+        vm.prank(owner);
+        blacklisterInstance.blacklistUser(alice);
+        uint256 aliceBalance = weEthInstance.balanceOf(alice);
+
+        vm.prank(caller);
+        vm.expectRevert(RoleRegistry.OnlyUpgradeTimelock.selector);
+        weEthInstance.seizeBlacklistedFunds(alice, seizeRecipient);
+
+        address upgradeTimelockOnly = makeAddr("upgradeTimelockOnly");
+        _grantSingleRole(upgradeTimelockOnly, upgradeTimelockRole);
+        vm.prank(upgradeTimelockOnly);
+        weEthInstance.seizeBlacklistedFunds(alice, seizeRecipient);
+        assertEq(weEthInstance.balanceOf(seizeRecipient), aliceBalance);
+    }
+
     function test_WeETH_seizeBlacklistedFunds_revertsWhenUserNotBlacklisted() public {
         _aliceWithWeEth(1 ether);
 

@@ -331,6 +331,52 @@ contract BlacklistTest is TestSetup {
         blacklisterInstance.nonBlacklisted(tempBlacklisted);
     }
 
+    /// Pins the Blacklister gates. blacklistUser, setBlacklistUntil and unblacklistUser accept only
+    /// SUPER_GUARDIAN_ROLE: a caller with no role, the operating multisig only, the guardian only,
+    /// or every role but the super guardian reverts. The guardian keeps exactly one power, the
+    /// fixed 3-day blacklistUserUntil, which a super-guardian-only holder cannot use.
+    function testFuzz_blacklister_onlySuperGuardian(address caller, uint8 mode, address user, uint256 until) public {
+        _assumeRoleless(caller);
+        vm.assume(user != address(0) && user != blacklisted);
+        until = bound(until, 1, 3650 days);
+        mode = uint8(bound(mode, 0, 3));
+
+        bytes32 superGuardianRole = roleRegistryInstance.SUPER_GUARDIAN_ROLE();
+        bytes32 guardianRole = roleRegistryInstance.GUARDIAN_ROLE();
+        if (mode == 1) _grantSingleRole(caller, roleRegistryInstance.OPERATION_MULTISIG_ROLE());
+        else if (mode == 2) _grantSingleRole(caller, guardianRole);
+        else if (mode == 3) _grantAllRolesExcept(caller, superGuardianRole);
+        bool hasGuardian = mode >= 2;
+
+        vm.startPrank(caller);
+        vm.expectRevert(RoleRegistry.OnlySuperGuardian.selector);
+        blacklisterInstance.blacklistUser(user);
+        vm.expectRevert(RoleRegistry.OnlySuperGuardian.selector);
+        blacklisterInstance.setBlacklistUntil(user, until);
+        vm.expectRevert(RoleRegistry.OnlySuperGuardian.selector);
+        blacklisterInstance.unblacklistUser(blacklisted);
+
+        if (!hasGuardian) vm.expectRevert(RoleRegistry.OnlyGuardian.selector);
+        blacklisterInstance.blacklistUserUntil(user);
+        vm.stopPrank();
+        assertEq(blacklisterInstance.blacklistedUntil(user), hasGuardian ? block.timestamp + 3 days : 0);
+        assertTrue(blacklisterInstance.isBlacklisted(blacklisted), "permanent blacklist kept");
+
+        address superGuardianOnly = makeAddr("superGuardianOnly");
+        _grantSingleRole(superGuardianOnly, superGuardianRole);
+        vm.startPrank(superGuardianOnly);
+        blacklisterInstance.unblacklistUser(user);
+        vm.expectRevert(RoleRegistry.OnlyGuardian.selector);
+        blacklisterInstance.blacklistUserUntil(user);
+        blacklisterInstance.setBlacklistUntil(user, until);
+        assertEq(blacklisterInstance.blacklistedUntil(user), block.timestamp + until);
+        blacklisterInstance.blacklistUser(user);
+        assertEq(blacklisterInstance.blacklistedUntil(user), type(uint256).max);
+        blacklisterInstance.unblacklistUser(user);
+        assertFalse(blacklisterInstance.isBlacklisted(user));
+        vm.stopPrank();
+    }
+
     function test_blacklistUserUntil_default_requires_BLACKLIST_UNTIL_ROLE() public {
         // `owner` only holds OPERATION_MULTISIG_ROLE (the consolidated admin role)
         // in setUp; the default-window overload now requires GUARDIAN_ROLE.

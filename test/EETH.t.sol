@@ -694,6 +694,29 @@ contract EETHTest is TestSetup {
         eETHInstance.seizeBlacklistedFunds(alice, seizeRecipient);
     }
 
+    /// Pins the seizure gate: any mix of roles other than UPGRADE_TIMELOCK_ROLE reverts, and a
+    /// holder of only UPGRADE_TIMELOCK_ROLE succeeds.
+    function testFuzz_EETH_seize_onlyUpgradeTimelock(address caller, uint16 roleMask) public {
+        _assumeRoleless(caller);
+        bytes32 upgradeTimelockRole = roleRegistryInstance.UPGRADE_TIMELOCK_ROLE();
+        _grantRoleMask(caller, roleMask, upgradeTimelockRole);
+
+        _aliceWithEEth(1 ether);
+        vm.prank(owner);
+        blacklisterInstance.blacklistUser(alice);
+        uint256 aliceShares = eETHInstance.shares(alice);
+
+        vm.prank(caller);
+        vm.expectRevert(RoleRegistry.OnlyUpgradeTimelock.selector);
+        eETHInstance.seizeBlacklistedFunds(alice, seizeRecipient);
+
+        address upgradeTimelockOnly = makeAddr("upgradeTimelockOnly");
+        _grantSingleRole(upgradeTimelockOnly, upgradeTimelockRole);
+        vm.prank(upgradeTimelockOnly);
+        eETHInstance.seizeBlacklistedFunds(alice, seizeRecipient);
+        assertEq(eETHInstance.shares(seizeRecipient), aliceShares);
+    }
+
     function test_EETH_seizeBlacklistedFunds_revertsWhenUserNotBlacklisted() public {
         _aliceWithEEth(1 ether);
 
