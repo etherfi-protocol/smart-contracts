@@ -16,6 +16,10 @@ contract DepositIntegrationTest is TestSetup {
 
     function setUp() public {
         initializeRealisticFork(MAINNET_FORK);
+        // vm.addr keys are public, so on mainnet these EOAs carry EIP-7702 sweeper delegations. With code
+        // present, stETH's permit verifies through ERC-1271 instead of ECDSA and the allowance is never set.
+        vm.etch(alice, bytes(""));
+        vm.etch(tom, bytes(""));
     }
 
     function test_Deposit_LiquidityPool_deposit() public {
