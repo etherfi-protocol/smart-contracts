@@ -397,12 +397,12 @@ contract LiquidityPool is Initializable, DeprecatedOZOwnable, UUPSUpgradeable, R
     /**
      * @notice send eth to linked validators, either the leg after the 1 ETH deposit or a later top-up
      * @param _fundings The pubkey and amount for each deposit
-     * @dev step 4 of staking flow. Callable by EtherFiAdmin when executing an oracle validator
-     *      approval task (which gates oracle ops at its own entry point), or directly by oracle ops.
-     *      StakingManager derives the withdrawal credentials from the node each pubkey is linked to.
+     * @dev step 4 of staking flow. Only EtherFiAdmin calls this, when it executes an oracle validator
+     *      approval task, so every deposit was agreed by the oracle committee and counted against the
+     *      daily cap. StakingManager derives the withdrawal credentials from the node each pubkey is linked to.
      */
     function fundValidators(IStakingManager.ValidatorFunding[] calldata _fundings) external nonReentrant whenNotPaused {
-        if (msg.sender != address(etherFiAdminContract)) roleRegistry.onlyOracleOperations(msg.sender);
+        if (msg.sender != etherFiAdminContract) revert IncorrectCaller();
 
         uint256 total = 0;
         for (uint256 i = 0; i < _fundings.length; i++) {
