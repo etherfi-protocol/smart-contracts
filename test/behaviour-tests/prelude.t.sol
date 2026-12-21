@@ -65,9 +65,14 @@ contract PreludeTest is Test, ArrayTestHelper {
     EtherFiRateLimiter rateLimiter;
     Blacklister blacklisterInstance;
 
+    /// @dev Pinned to 4 Dec 2026. These tests link hardcoded legacy ids and pubkeys; at later blocks ops has
+    ///      linked some of them on mainnet, which made every suite built on PreludeTest revert with AlreadyLinked.
+    ///      Needs an archive RPC.
+    uint256 internal constant PRELUDE_FORK_BLOCK = 26_560_000;
+
     function setUp() public {
 
-        vm.selectFork(vm.createFork(vm.envString("MAINNET_RPC_URL")));
+        vm.selectFork(vm.createFork(vm.envString("MAINNET_RPC_URL"), PRELUDE_FORK_BLOCK));
 
         stakingManager = StakingManager(0x25e821b7197B146F7713C3b89B6A4D83516B912d);
         liquidityPool = ILiquidityPool(0x308861A430be4cce5502d0A12724771Fc6DaF216);
