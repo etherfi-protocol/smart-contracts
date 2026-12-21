@@ -13,8 +13,11 @@ import {IDelegationManagerTypes} from "@etherfi/interfaces/eigenlayer-interfaces
 import {IEigenPodTypes} from "@etherfi/interfaces/eigenlayer-interfaces/IEigenPod.sol";
 import {EigenPodTestHelpers} from "@tests/utils/EigenPodTestHelpers.sol";
 import "@openzeppelin/contracts/proxy/beacon/UpgradeableBeacon.sol";
+import {StdStorage, stdStorage} from "forge-std/StdStorage.sol";
 
 contract EtherFiNodesManagerTest is TestSetup {
+    using stdStorage for StdStorage;
+
     address public eigenlayerAdmin;
     address public podProver;
     address public callForwarder;
@@ -385,6 +388,18 @@ contract EtherFiNodesManagerTest is TestSetup {
         managerInstance.completeQueuedETHWithdrawals(testNode, true);
     }
     
+    /// @dev testNode is a live mainnet node, and its beacon-chain deposit shares in EigenPodManager drift
+    ///      (0 at recent blocks). Queueing 1 ether against fewer shares reverts SharesNegative(), so
+    ///      top the recorded shares up to at least 1 ether, as prelude.t.sol does.
+    function _ensurePodOwnerShares(address node, int256 minShares) internal {
+        if (eigenLayerEigenPodManager.podOwnerDepositShares(node) >= minShares) return;
+        stdstore
+            .target(address(eigenLayerEigenPodManager))
+            .sig("podOwnerDepositShares(address)")
+            .with_key(node)
+            .checked_write_int(minShares);
+    }
+
     function test_queueWithdrawals_byAddress() public {
         IDelegationManagerTypes.QueuedWithdrawalParams[] memory params = new IDelegationManagerTypes.QueuedWithdrawalParams[](1);
         IStrategy[] memory strategies = new IStrategy[](1);
@@ -398,6 +413,7 @@ contract EtherFiNodesManagerTest is TestSetup {
             __deprecated_withdrawer: testNode
         });
         
+        _ensurePodOwnerShares(testNode, 1 ether);
         vm.prank(admin);
         managerInstance.queueWithdrawals(testNode, params);
     }
@@ -416,6 +432,7 @@ contract EtherFiNodesManagerTest is TestSetup {
         });
         
         address __node0 = managerInstance.etherfiNodeAddress(testLegacyId);
+        _ensurePodOwnerShares(__node0, 1 ether);
         vm.prank(admin);
         managerInstance.queueWithdrawals(__node0, params);
     }
