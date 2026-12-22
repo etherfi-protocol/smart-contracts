@@ -229,6 +229,8 @@ contract OracleFundingE2ETest is PodLessValidatorFlowsIntegrationTest {
     /// @dev Your example: the LP holds 100 ETH of free liquidity, the oracle sends all of it to
     ///      one validator it picks, and the LP is left with only sub-gwei dust.
     function test_lpWith100EthFreeFundsAllOfItToOneValidator() public {
+        // The live LP can hold less than 100 ETH free; start well above it so there is an excess to drain.
+        _ensureFreeLpEth(200 ether);
         Validator memory chosen = _oneEthValidator(false);
 
         // Bring the LP down to exactly 100 ETH free (plus sub-gwei dust) by funding other
