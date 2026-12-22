@@ -34,6 +34,12 @@ contract EtherFiRedemptionManagerTest is TestSetup {
         // revert with StalePriceFeed(). Pin a fresh, ~1:1 answer so the staleness
         // and deviation guards pass. Mirrors _mockFreshStEthFeed() in Liquifier.t.sol.
         _mockFreshStEthFeed();
+
+        // vm.addr keys are public, so on mainnet these EOAs carry EIP-7702 delegations to sweepers
+        // that forward any ETH they receive. Clear the code so redemptions land in the test actor.
+        vm.etch(user, bytes(""));
+        vm.etch(alice, bytes(""));
+        vm.etch(bob, bytes(""));
     }
 
     /// On a realistic mainnet fork the live stETH/ETH feed has a ~24h heartbeat and,
