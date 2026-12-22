@@ -38,7 +38,8 @@ interface IMembershipManager {
     }
 
     // State-changing functions
-    function forceExit(uint256[] calldata _tokenIds, address[] calldata _owners) external;
+    function unwrapForEEthAndBurn(uint256[] calldata _tokenIds) external;
+    function clawback(uint256[] calldata _tokenIds, address[] calldata _owners, address _recipient) external;
     function sweepRemainingFunds(address _recipient) external;
 
     // Getter functions
