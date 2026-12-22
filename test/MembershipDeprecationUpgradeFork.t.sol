@@ -10,9 +10,9 @@ import "@etherfi/utils/UUPSProxy.sol";
 /// @notice Fork rehearsal of the membership wind-down.
 ///
 /// Forks mainnet, upgrades the MembershipManager + MembershipNFT proxies in
-/// place to the wind-down implementations, and then verifies that the
-/// operating multisig can `forceExit` real holders: each NFT is burned and its
-/// eETH (minus the burn fee) lands with the owner, with no LiquidityPool call.
+/// place to the wind-down implementations, and then verifies that real holders
+/// can exit with `unwrapForEEthAndBurn`: each NFT is burned and its eETH (minus
+/// the burn fee) lands with the owner, with no LiquidityPool call.
 ///
 /// Rebase routing is no longer a MembershipManager concern (EARN-1440 routes
 /// rebase EtherFiAdmin → LiquidityPool directly); it is covered separately by
@@ -106,7 +106,7 @@ contract MembershipDeprecationUpgradeForkTest is Test {
         assertEq(mnft.getImplementation(), address(newMnftImpl), "MNFT impl not upgraded");
     }
 
-    function test_forceExit_realHolders() public {
+    function test_unwrapForEEthAndBurn_realHolders() public {
         uint256[] memory ids = new uint256[](4);
         address[] memory owners = new address[](4);
         (ids[0], owners[0]) = (ID_MIGRATED_V0, OWNER_MIGRATED_V0);
@@ -118,26 +118,24 @@ contract MembershipDeprecationUpgradeForkTest is Test {
         IERC20Like eeth = IERC20Like(EETH);
         (, uint256 burnFeeAmount,) = mm.getFees();
 
-        uint256[] memory expected = new uint256[](4);
-        uint256[] memory before = new uint256[](4);
         for (uint256 i = 0; i < 4; i++) {
             assertEq(nft.balanceOf(owners[i], ids[i]), 1, "owner no longer holds NFT");
             uint256 value = mnft.valueOf(ids[i]);
             uint256 fee = mm.hasMetBurnFeeWaiverPeriod(ids[i]) ? 0 : (burnFeeAmount < value ? burnFeeAmount : value);
-            expected[i] = value - fee;
-            before[i] = eeth.balanceOf(owners[i]);
-        }
+            uint256 expected = value - fee;
+            uint256 before = eeth.balanceOf(owners[i]);
 
-        vm.prank(_operatingMultisigHolder());
-        mm.forceExit(ids, owners);
+            uint256[] memory one = new uint256[](1);
+            one[0] = ids[i];
+            vm.prank(owners[i]);
+            mm.unwrapForEEthAndBurn(one);
 
-        for (uint256 i = 0; i < 4; i++) {
             assertEq(nft.balanceOf(owners[i], ids[i]), 0, "NFT not burned");
             (, , , , , , uint8 version) = mm.tokenData(ids[i]);
             assertEq(version, 0, "tokenData not cleared");
-            assertApproxEqAbs(eeth.balanceOf(owners[i]) - before[i], expected[i], 2, "owner payout mismatch");
-            emit log_named_uint("forceExit tokenId", ids[i]);
-            emit log_named_uint("forceExit eETH paid (wei)", expected[i]);
+            assertApproxEqAbs(eeth.balanceOf(owners[i]) - before, expected, 2, "owner payout mismatch");
+            emit log_named_uint("unwrapForEEthAndBurn tokenId", ids[i]);
+            emit log_named_uint("unwrapForEEthAndBurn eETH paid (wei)", expected);
         }
     }
 
@@ -161,6 +159,8 @@ contract MembershipDeprecationUpgradeForkTest is Test {
 interface IRoleRegistryLike {
     function owner() external view returns (address);
     function OPERATION_MULTISIG_ROLE() external view returns (bytes32);
+    function UPGRADE_TIMELOCK_ROLE() external view returns (bytes32);
+    function hasRole(bytes32 role, address account) external view returns (bool);
     function grantRole(bytes32 role, address account) external;
 }
 
@@ -176,7 +176,9 @@ interface IERC20Like {
     function balanceOf(address account) external view returns (uint256);
 }
 
-/// @notice Full membership wind-down on a mainnet fork: upgrade, force-exit every live NFT, then sweep.
+/// @notice Full membership wind-down on a mainnet fork: upgrade, exit every live NFT, then sweep.
+/// @dev Most holders exit themselves; the NFTs of every fourth owner (by first appearance in the fixture) are
+///      clawed back by the upgrade timelock instead, as for holders who lost their keys.
 /// @dev Pinned to block 26,679,155 (21 Dec 2026). test/fixtures/membership-live-nfts.json lists the 1,353 NFTs live
 ///      at that block, rebuilt from every MembershipNFT transfer log since deployment. Old withdrawals left a few
 ///      thousand wei of orphan vault shares in each tier, so the sweep must tolerate them. Needs an archive RPC.
@@ -193,6 +195,8 @@ contract MembershipWindDownForkTest is Test {
     MembershipManager mm;
     uint256[] ids;
     address[] owners;
+    address[] uniqueOwners;
+    mapping(address => uint256[]) idsOf;
 
     function setUp() public {
         vm.selectFork(vm.createFork(vm.envString("MAINNET_RPC_URL"), FORK_BLOCK));
@@ -221,28 +225,72 @@ contract MembershipWindDownForkTest is Test {
         registry.grantRole(role, holder);
     }
 
-    function _forceExitAll(address ops) internal {
-        for (uint256 start = 0; start < ids.length; start += BATCH) {
-            uint256 end = start + BATCH > ids.length ? ids.length : start + BATCH;
+    function _upgradeTimelock() internal returns (address) {
+        IRoleRegistryLike registry = IRoleRegistryLike(ROLE_REGISTRY);
+        bytes32 role = registry.UPGRADE_TIMELOCK_ROLE();
+        if (!registry.hasRole(role, UPGRADE_TIMELOCK)) {
+            address registryOwner = registry.owner();
+            vm.prank(registryOwner);
+            registry.grantRole(role, UPGRADE_TIMELOCK);
+        }
+        return UPGRADE_TIMELOCK;
+    }
+
+    /// @dev Groups the fixture by owner so an owner with several NFTs exits them in one call. Every fourth owner's
+    ///      NFTs are clawed back by the upgrade timelock in batches; every other owner exits themselves.
+    function _exitAll(address clawbackRecipient) internal returns (uint256 selfExited, uint256 clawedBack) {
+        for (uint256 i = 0; i < ids.length; i++) {
+            if (idsOf[owners[i]].length == 0) uniqueOwners.push(owners[i]);
+            idsOf[owners[i]].push(ids[i]);
+        }
+
+        uint256[] memory clawIds = new uint256[](ids.length);
+        address[] memory clawOwners = new address[](ids.length);
+        for (uint256 o = 0; o < uniqueOwners.length; o++) {
+            address holder = uniqueOwners[o];
+            uint256[] memory held = idsOf[holder];
+            if (o % 4 == 0) {
+                for (uint256 k = 0; k < held.length; k++) {
+                    (clawIds[clawedBack], clawOwners[clawedBack]) = (held[k], holder);
+                    clawedBack++;
+                }
+            } else {
+                vm.prank(holder);
+                mm.unwrapForEEthAndBurn(held);
+                selfExited += held.length;
+            }
+        }
+
+        address timelock = _upgradeTimelock();
+        for (uint256 start = 0; start < clawedBack; start += BATCH) {
+            uint256 end = start + BATCH > clawedBack ? clawedBack : start + BATCH;
             uint256[] memory batchIds = new uint256[](end - start);
             address[] memory batchOwners = new address[](end - start);
             for (uint256 i = start; i < end; i++) {
-                batchIds[i - start] = ids[i];
-                batchOwners[i - start] = owners[i];
+                batchIds[i - start] = clawIds[i];
+                batchOwners[i - start] = clawOwners[i];
             }
-            vm.prank(ops);
-            mm.forceExit(batchIds, batchOwners);
+            vm.prank(timelock);
+            mm.clawback(batchIds, batchOwners, clawbackRecipient);
         }
     }
 
-    function test_fork_windDown_forceExitAllThenSweep() public {
+    function test_fork_windDown_exitAndClawbackAllThenSweep() public {
         assertEq(ids.length, 1353, "fixture size");
         address ops = _opsMultisig();
         // makeAddr("treasury") has code on mainnet (it forwards ETH on), so use a label with no code
         address treasury = makeAddr("membershipSweepRecipient");
         assertEq(treasury.code.length, 0, "recipient must be an EOA on the fork");
+        address clawbackRecipient = makeAddr("membershipClawbackRecipient");
+        uint256 clawbackBefore = IERC20Like(EETH).balanceOf(clawbackRecipient);
 
-        _forceExitAll(ops);
+        (uint256 selfExited, uint256 clawedBack) = _exitAll(clawbackRecipient);
+        assertEq(selfExited + clawedBack, ids.length, "not every NFT exited");
+        assertGt(selfExited, 0, "expected self exits");
+        assertGt(clawedBack, 0, "expected clawbacks");
+        assertGt(IERC20Like(EETH).balanceOf(clawbackRecipient), clawbackBefore, "clawback recipient not paid");
+        emit log_named_uint("self-exited NFTs", selfExited);
+        emit log_named_uint("clawed-back NFTs", clawedBack);
 
         IERC1155Like nft = IERC1155Like(MNFT_PROXY);
         for (uint256 i = 0; i < ids.length; i++) {
@@ -273,7 +321,7 @@ contract MembershipWindDownForkTest is Test {
         address ops = _opsMultisig();
         ids.pop();
         owners.pop();
-        _forceExitAll(ops);
+        _exitAll(makeAddr("membershipClawbackRecipient"));
 
         vm.prank(ops);
         vm.expectRevert(MembershipManager.TierVaultsNotEmpty.selector);
