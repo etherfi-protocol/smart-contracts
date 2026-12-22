@@ -60,8 +60,12 @@ contract MembershipDeprecationUpgradeForkTest is Test {
     MembershipManager mm;
     MembershipNFT     mnft;
 
+    /// @dev Pinned to 8 Nov 2026, when the holder snapshot above was taken; at the latest block token 8500 has
+    ///      changed hands. Needs an archive RPC.
+    uint256 constant FORK_BLOCK = 26_370_000;
+
     function setUp() public {
-        vm.selectFork(vm.createFork(vm.envString("MAINNET_RPC_URL")));
+        vm.selectFork(vm.createFork(vm.envString("MAINNET_RPC_URL"), FORK_BLOCK));
 
         mm   = MembershipManager(payable(MM_PROXY));
         mnft = MembershipNFT(MNFT_PROXY);
