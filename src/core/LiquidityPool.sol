@@ -40,8 +40,9 @@ contract LiquidityPool is Initializable, DeprecatedOZOwnable, UUPSUpgradeable, R
     mapping(address => ValidatorSpawner) public validatorSpawner;
     
     //deprecated storage slots
-    // __gap_3[5] was validatorSizeWei and still holds 1901 ETH on mainnet; nothing reads it. Zero it before reusing the slot.
-    uint256[6] private __gap_3;
+    uint256[5] private __gap_3;
+    // Holds the last validatorSizeWei (1901 ETH on mainnet); nothing reads it. Zero it before reusing the slot.
+    uint256 private __deprecated_validatorSizeWei;
     uint256 public maxWithdrawAmount;
     uint256 public minWithdrawAmount;
     bool public escrowMigrationCompleted;

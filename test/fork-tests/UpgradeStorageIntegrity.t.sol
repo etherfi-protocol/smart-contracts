@@ -123,7 +123,7 @@ contract UpgradeStorageIntegrityTest is Test, SecurityUpgradesConstants {
         assertEq(a.totalIn,        b.totalIn,        "totalValueInLp");
         assertEq(a.totalOut,       b.totalOut,       "totalValueOutOfLp");
         assertEq(a.locked,         b.locked,         "DEPRECATED_ethAmountLockedForWithdrawal");
-        assertEq(a.deprecatedValidatorSizeWei, b.deprecatedValidatorSizeWei, "__gap_3[5], formerly validatorSizeWei (slot 225)");
+        assertEq(a.deprecatedValidatorSizeWei, b.deprecatedValidatorSizeWei, "__deprecated_validatorSizeWei (slot 225)");
         assertEq(a.paused,         b.paused,         "paused");
         assertEq(a.restake,        b.restake,        "restakeBnftDeposits");
     }
