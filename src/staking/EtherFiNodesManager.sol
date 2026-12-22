@@ -50,6 +50,9 @@ contract EtherFiNodesManager is
     // maximum exitable balance in gwei
     uint256 public constant FULL_EXIT_GWEI = 2_048_000_000_000;
     uint256 public constant VALIDATOR_PUBKEY_LENGTH = 48;
+    /// @dev Whitelist entry under this selector allows any calldata to the target, for contracts with
+    ///   no function selectors (e.g. EIP-8483, where the first 4 bytes are the validator's pubkey).
+    bytes4 private constant ANY_SELECTOR = 0xffffffff;
 
     //--------------------------------------------------------------------------------------
     //-----------------------------  CONSTRUCTOR  --------------------------------------------
@@ -413,7 +416,7 @@ contract EtherFiNodesManager is
     /**
      * @notice Update the whitelist for external calls that can be executed by an EtherfiNode
      * @param user The address to grant/revoke permission for
-     * @param selector method selector
+     * @param selector method selector, or 0xffffffff to allow any calldata to the target
      * @param target call target for forwarded call
      * @param allowed enable or disable the call
      */
@@ -464,8 +467,9 @@ contract EtherFiNodesManager is
             if (data[i].length < 4) revert InvalidForwardedCall();
             bytes4 selector = bytes4(data[i][:4]);
 
-            // Check if user is allowed to call this selector on this target
-            if (!allowedForwardedExternalCalls[msg.sender][selector][target]) revert ForwardedCallNotAllowed();
+            // Check if user is allowed to call this selector, or any selector, on this target
+            if (!allowedForwardedExternalCalls[msg.sender][selector][target]
+                && !allowedForwardedExternalCalls[msg.sender][ANY_SELECTOR][target]) revert ForwardedCallNotAllowed();
 
             // call validation + whitelist checks performed in node implementation
             returnData[i] = IEtherFiNode(nodes[i]).forwardExternalCall(target, data[i]);
