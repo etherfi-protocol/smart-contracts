@@ -309,7 +309,7 @@ contract WithdrawIntegrationTest is TestSetup, Deployed {
 
         uint256 beforeAliceBalance = alice.balance;
         eETHInstance.approve(address(liquidityPoolInstance), amountToWithdraw);
-        uint256 requestId = liquidityPoolInstance.requestWithdraw(alice, amountToWithdraw)[0];
+        uint256 requestId = liquidityPoolInstance.requestWithdraw(alice, amountToWithdraw);
         assertEq(requestId, nextRequestId);
         assertEq(withdrawRequestNFTInstance.ownerOf(requestId), alice);
         assertEq(withdrawRequestNFTInstance.getRequest(requestId).isValid, true);
@@ -374,7 +374,7 @@ contract WithdrawIntegrationTest is TestSetup, Deployed {
         ILiquidityPool.PermitInput memory permit = createPermitInput(2, address(liquidityPoolInstance), amountToWithdraw, eETHInstance.nonces(alice), 2**256 - 1, eETHInstance.DOMAIN_SEPARATOR()); // alice = vm.addr(2)
 
         uint256 beforeAliceBalance = alice.balance;
-        uint256 requestId = liquidityPoolInstance.requestWithdrawWithPermit(alice, amountToWithdraw, permit)[0];
+        uint256 requestId = liquidityPoolInstance.requestWithdrawWithPermit(alice, amountToWithdraw, permit);
         assertEq(requestId, nextRequestId);
         assertEq(withdrawRequestNFTInstance.ownerOf(requestId), alice);
         assertEq(withdrawRequestNFTInstance.getRequest(requestId).isValid, true);
@@ -444,7 +444,7 @@ contract WithdrawIntegrationTest is TestSetup, Deployed {
         uint256[] memory tokenIds = new uint256[](numRequests);
         uint256 requestId;
         for (uint256 i = 0; i < numRequests; i++) {
-            requestId = liquidityPoolInstance.requestWithdraw(alice, amountPerRequest)[0];
+            requestId = liquidityPoolInstance.requestWithdraw(alice, amountPerRequest);
             tokenIds[i] = requestId;
 
             assertEq(requestId, nextRequestId + i);
@@ -553,7 +553,7 @@ contract WithdrawIntegrationTest is TestSetup, Deployed {
         weEthInstance.approve(address(weEthWithdrawAdapterInstance), weEthAmountToWithdraw);
 
         uint256 nextRequestId = withdrawRequestNFTInstance.nextRequestId();
-        uint256 requestId = weEthWithdrawAdapterInstance.requestWithdraw(weEthAmountToWithdraw, alice)[0];
+        uint256 requestId = weEthWithdrawAdapterInstance.requestWithdraw(weEthAmountToWithdraw, alice);
         assertEq(requestId, nextRequestId);
         assertEq(withdrawRequestNFTInstance.ownerOf(requestId), alice);
         assertEq(withdrawRequestNFTInstance.getRequest(requestId).isValid, true);
@@ -639,7 +639,7 @@ contract WithdrawIntegrationTest is TestSetup, Deployed {
         });
 
         uint256 nextRequestId = withdrawRequestNFTInstance.nextRequestId();
-        uint256 requestId = weEthWithdrawAdapterInstance.requestWithdrawWithPermit(weEthAmountToWithdraw, alice, permit)[0];
+        uint256 requestId = weEthWithdrawAdapterInstance.requestWithdrawWithPermit(weEthAmountToWithdraw, alice, permit);
         assertEq(requestId, nextRequestId);
         assertEq(withdrawRequestNFTInstance.ownerOf(requestId), alice);
         assertEq(withdrawRequestNFTInstance.getRequest(requestId).isValid, true);

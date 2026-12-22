@@ -91,7 +91,7 @@ contract LpRebaseWrnClaimUnderflowTest is TestSetup {
         // ===== Step 1: actor requests withdrawal. No ETH moves yet — only =====
         // shares get transferred from claimant to WRN. outOfLp still 0.
         vm.prank(claimant);
-        uint256 tokenId = liquidityPoolInstance.requestWithdraw(claimant, requestAmount)[0];
+        uint256 tokenId = liquidityPoolInstance.requestWithdraw(claimant, requestAmount);
 
         assertEq(uint256(liquidityPoolInstance.totalValueOutOfLp()), 0, "outOfLp dirty pre-finalize");
         assertEq(uint256(withdrawRequestNFTInstance.ethAmountLockedForWithdrawal()), 0, "WRN lock dirty pre-finalize");
@@ -156,7 +156,7 @@ contract LpRebaseWrnClaimUnderflowTest is TestSetup {
         liquidityPoolInstance.rebase(int128(int256(uint256(0.25 ether))), 0);
 
         vm.prank(claimant);
-        uint256 tokenId = liquidityPoolInstance.requestWithdraw(claimant, requestAmount)[0];
+        uint256 tokenId = liquidityPoolInstance.requestWithdraw(claimant, requestAmount);
 
         vm.startPrank(address(etherFiAdminInstance));
         liquidityPoolInstance.addEthAmountLockedForWithdrawal(uint128(requestAmount));
@@ -195,7 +195,7 @@ contract LpRebaseWrnClaimUnderflowTest is TestSetup {
         uint256 requestAmount = 50 ether;
 
         vm.prank(claimant);
-        uint256 tokenId = liquidityPoolInstance.requestWithdraw(claimant, requestAmount)[0];
+        uint256 tokenId = liquidityPoolInstance.requestWithdraw(claimant, requestAmount);
 
         vm.startPrank(address(etherFiAdminInstance));
         liquidityPoolInstance.addEthAmountLockedForWithdrawal(uint128(requestAmount));
