@@ -233,8 +233,7 @@ contract UpgradeStorageIntegrityTest is Test, SecurityUpgradesConstants {
                 roleRegistry: ROLE_REGISTRY,
                 priorityWithdrawalQueue: PRIORITY_WITHDRAWAL_QUEUE,
                 blacklister: address(blacklisterInstance),
-                etherFiAdminContract: ETHERFI_ADMIN,
-                membershipManager: MEMBERSHIP_MANAGER
+                etherFiAdminContract: ETHERFI_ADMIN
             })
         ));
         address newWRN = address(new WithdrawRequestNFT(LIQUIDITY_POOL, ROLE_REGISTRY, address(blacklisterInstance), ETHERFI_ADMIN));
@@ -386,7 +385,7 @@ contract UpgradeStorageIntegrityTest is Test, SecurityUpgradesConstants {
         // down the live pauser address, grant the role to this test via
         // RoleRegistry's owner/DEFAULT_ADMIN.
         address roleReg = address(wrn.roleRegistry());
-        bytes32 pauserRole = wrn.roleRegistry().OPERATION_MULTISIG_ROLE();
+        bytes32 pauserRole = wrn.roleRegistry().SUPER_GUARDIAN_ROLE();
         address roleRegOwner = IOwnableRead(roleReg).owner();
         vm.startPrank(roleRegOwner);
         (bool granted,) = roleReg.call(
@@ -422,8 +421,7 @@ contract UpgradeStorageIntegrityTest is Test, SecurityUpgradesConstants {
                 roleRegistry: ROLE_REGISTRY,
                 priorityWithdrawalQueue: PRIORITY_WITHDRAWAL_QUEUE,
                 blacklister: address(blacklisterInstance),
-                etherFiAdminContract: ETHERFI_ADMIN,
-                membershipManager: MEMBERSHIP_MANAGER
+                etherFiAdminContract: ETHERFI_ADMIN
             })
         ));
         address newWRN = address(new WithdrawRequestNFT(LIQUIDITY_POOL, ROLE_REGISTRY, address(blacklisterInstance), ETHERFI_ADMIN));

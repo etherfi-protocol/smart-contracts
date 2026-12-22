@@ -32,8 +32,7 @@ contract ValidatorFlowsIntegrationTest is TestSetup, Deployed {
             roleRegistry: address(roleRegistryInstance),
             priorityWithdrawalQueue: address(priorityQueueInstance),
             blacklister: address(blacklisterInstance),
-            etherFiAdminContract: address(etherFiAdminInstance),
-            membershipManager: address(membershipManagerInstance)
+            etherFiAdminContract: address(etherFiAdminInstance)
         }));
         address lpOwner = roleRegistryInstance.owner();
         vm.prank(lpOwner);
@@ -243,6 +242,14 @@ contract ValidatorFlowsIntegrationTest is TestSetup, Deployed {
         address spawner = vm.addr(0x5678);
 
         (IStakingManager.DepositData memory depositData, uint256 bidId, address etherFiNode) = _prepareSingleValidator(spawner);
+
+        // The 1 ETH leg and the approval task's 31 ETH leave the LP; deposit 32 ETH so the test does
+        // not depend on the live LP balance at the fork block.
+        address funder = vm.addr(0xF00D);
+        uint256 fundAmount = 32 ether;
+        vm.deal(funder, fundAmount);
+        vm.prank(funder);
+        liquidityPoolInstance.deposit{value: fundAmount}();
 
         vm.prank(spawner);
         liquidityPoolInstance.batchRegister(_toArray(depositData), _toArrayU256(bidId), etherFiNode);

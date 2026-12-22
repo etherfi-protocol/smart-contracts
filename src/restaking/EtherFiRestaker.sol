@@ -234,12 +234,14 @@ contract EtherFiRestaker is Initializable, UUPSUpgradeable, DeprecatedOZOwnable,
      * @param operator The address of the operator
      * @param approverSignatureAndExpiry The signature and expiry of the approver
      * @param approverSalt The salt of the approver
+     * @dev Operating timelock only: choosing the operator decides who can slash the restaked stETH.
+     *      Blocked while paused, so guardians can stop a queued redelegation.
      */
     function delegateTo(
         address operator,
         IDelegationManager.SignatureWithExpiry memory approverSignatureAndExpiry,
         bytes32 approverSalt
-    ) external onlyOperatingMultisig {
+    ) external onlyOperatingTimelock whenNotPaused {
         eigenLayerDelegationManager.delegateTo(operator, approverSignatureAndExpiry, approverSalt);
     }
 

@@ -99,14 +99,14 @@ contract WeETHWithdrawAdapter is
     /**
      * @notice Request withdrawal using weETH tokens
      * @param weETHAmount Amount of weETH to withdraw
-     * @param recipient Address that will receive the WithdrawRequestNFT
-     * @return requestId The ID of the created withdrawal request
+     * @param recipient Address that will receive the WithdrawRequestNFTs
+     * @return requestIds The IDs of the created withdrawal requests, in order
      */
     function requestWithdraw(uint256 weETHAmount, address recipient) 
         public 
         whenNotPaused 
         nonBlacklisted
-        returns (uint256 requestId) 
+        returns (uint256[] memory requestIds) 
     {
         if (weETHAmount == 0) revert ZeroAmount();
         if (recipient == address(0)) revert ZeroAddress();
@@ -121,9 +121,9 @@ contract WeETHWithdrawAdapter is
         IERC20(address(eETH)).safeIncreaseAllowance(address(liquidityPool), eETHAmount);
         
         // Create withdrawal request through LiquidityPool
-        requestId = liquidityPool.requestWithdraw(recipient, eETHAmount);
+        requestIds = liquidityPool.requestWithdraw(recipient, eETHAmount);
                 
-        return requestId;
+        return requestIds;
     }
 
     /**
@@ -131,13 +131,13 @@ contract WeETHWithdrawAdapter is
      * @param weETHAmount Amount of weETH to withdraw
      * @param recipient Address that will receive the WithdrawRequestNFT
      * @param permit Permit data for weETH approval
-     * @return requestId The ID of the created withdrawal request
+     * @return requestIds The IDs of the created withdrawal requests, in order
      */
     function requestWithdrawWithPermit(
         uint256 weETHAmount,
         address recipient,
         PermitInput calldata permit
-    ) external whenNotPaused returns (uint256 requestId) {
+    ) external whenNotPaused returns (uint256[] memory requestIds) {
         // Use permit to approve weETH transfer
         try weETH.permit(
             msg.sender, 

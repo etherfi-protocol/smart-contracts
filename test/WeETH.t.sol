@@ -8,6 +8,21 @@ import {ForceETHSender} from "@tests/EETH.t.sol";
 import "@etherfi/governance/Blacklister.sol";
 import "@etherfi/governance/utils/PausableUntil.sol";
 
+/// @dev Seizes and then makes a follow-up weETH call in the same call frame, so the follow-up runs
+///      in the same transaction as the seizure and would see a SEIZING_SLOT left set.
+contract WeETHSeizeThenCall {
+    WeETH internal immutable weETH;
+
+    constructor(WeETH _weETH) {
+        weETH = _weETH;
+    }
+
+    function seizeThenCall(address user, address recipient, bytes calldata followUp) external returns (bool ok, bytes memory ret) {
+        weETH.seizeBlacklistedFunds(user, recipient);
+        (ok, ret) = address(weETH).call(followUp);
+    }
+}
+
 contract WeETHTest is TestSetup {
     function setUp() public {
         setUpTests();
@@ -499,7 +514,7 @@ contract WeETHTest is TestSetup {
     function test_WeETH_pause_requiresPauserRole() public {
         // pause() / unpause() are gated by onlyAdmin (OPERATION_MULTISIG_ROLE).
         vm.prank(bob);
-        vm.expectRevert(RoleRegistry.OnlyOperatingMultisig.selector);
+        vm.expectRevert(RoleRegistry.OnlySuperGuardian.selector);
         weEthInstance.pause();
 
         vm.prank(admin);
@@ -512,7 +527,7 @@ contract WeETHTest is TestSetup {
         weEthInstance.pause();
 
         vm.prank(bob);
-        vm.expectRevert(RoleRegistry.OnlyOperatingMultisig.selector);
+        vm.expectRevert(RoleRegistry.OnlySuperGuardian.selector);
         weEthInstance.unpause();
 
         vm.prank(admin);
@@ -675,6 +690,162 @@ contract WeETHTest is TestSetup {
     bytes32 constant PAUSABLE_UNTIL_SLOT =
         0x2c7e4bc092c2002f0baaf2f47367bc442b098266b43d189dafe4cb25f1e1fea2;
 
+    // ---- seizeBlacklistedFunds -----------------------------------------------
+
+    address seizeRecipient = makeAddr("seizeRecipient");
+
+    function test_WeETH_seizeBlacklistedFunds_movesEntireBalance() public {
+        _aliceWithWeEth(1 ether);
+        uint256 aliceBalance = weEthInstance.balanceOf(alice);
+
+        vm.prank(owner);
+        blacklisterInstance.blacklistUser(alice);
+
+        vm.prank(owner);
+        uint256 seized = weEthInstance.seizeBlacklistedFunds(alice, seizeRecipient);
+
+        assertEq(seized, aliceBalance);
+        assertEq(weEthInstance.balanceOf(alice), 0);
+        assertEq(weEthInstance.balanceOf(seizeRecipient), aliceBalance);
+    }
+
+    function test_WeETH_seizeBlacklistedFunds_worksWhilePaused() public {
+        _aliceWithWeEth(1 ether);
+        vm.prank(owner);
+        blacklisterInstance.blacklistUser(alice);
+
+        _grantPauseUntilRoles();
+        vm.prank(pauseUntilPauser);
+        weEthInstance.pauseUntil();
+        vm.prank(admin);
+        weEthInstance.pause();
+
+        vm.prank(owner);
+        weEthInstance.seizeBlacklistedFunds(alice, seizeRecipient);
+        assertEq(weEthInstance.balanceOf(alice), 0);
+    }
+
+    function test_WeETH_seizeBlacklistedFunds_keepsGatesOnOtherTransfers() public {
+        // The seizure skips the transfer hook's checks through a transient flag. The flag
+        // must be cleared before the call returns: in the same transaction, a blacklisted
+        // sender's normal transfer still reverts.
+        _aliceWithWeEth(1 ether);
+        vm.prank(alice);
+        weEthInstance.transfer(bob, 0.5 ether);
+
+        vm.startPrank(owner);
+        blacklisterInstance.blacklistUser(alice);
+        blacklisterInstance.blacklistUser(bob);
+        weEthInstance.seizeBlacklistedFunds(alice, seizeRecipient);
+        vm.stopPrank();
+
+        vm.prank(bob);
+        _expectBlacklistedRevert(bob);
+        weEthInstance.transfer(seizeRecipient, 0.1 ether);
+    }
+
+    /// @dev SEIZING_SLOT must be cleared before seizeBlacklistedFunds returns. A helper holding the
+    ///      upgrade-timelock role seizes and then, in the same call, makes an ordinary transfer that
+    ///      the hook must still block: first for a blacklisted sender, then while paused.
+    function test_weETH_seize_transientFlagClearedForNextTransfer() public {
+        WeETHSeizeThenCall helper = new WeETHSeizeThenCall(weEthInstance);
+        bytes32 upgradeRole = roleRegistryInstance.UPGRADE_TIMELOCK_ROLE();
+        vm.prank(owner);
+        roleRegistryInstance.grantRole(upgradeRole, address(helper));
+
+        _aliceWithWeEth(3 ether);
+        vm.startPrank(alice);
+        weEthInstance.transfer(bob, 1 ether);
+        weEthInstance.transfer(address(helper), 1 ether);
+        vm.stopPrank();
+        vm.prank(bob);
+        weEthInstance.approve(address(helper), type(uint256).max);
+
+        vm.startPrank(owner);
+        blacklisterInstance.blacklistUser(alice);
+        blacklisterInstance.blacklistUser(bob);
+        vm.stopPrank();
+
+        // 1. blacklisted sender: transferFrom(bob, ...) right after seizing alice
+        (bool ok, bytes memory ret) = helper.seizeThenCall(
+            alice, seizeRecipient, abi.encodeCall(IERC20.transferFrom, (bob, seizeRecipient, 0.1 ether))
+        );
+        assertFalse(ok, "blacklisted transfer after seize must revert");
+        assertEq(ret, abi.encodeWithSelector(Blacklister.BlacklistedUser.selector, bob));
+        assertEq(weEthInstance.balanceOf(alice), 0, "alice seized");
+        assertEq(weEthInstance.balanceOf(seizeRecipient), 1 ether, "recipient got alice's balance");
+        assertEq(weEthInstance.balanceOf(bob), 1 ether, "bob untouched by the follow-up");
+
+        // 2. paused: the helper's own (non-blacklisted) transfer right after seizing bob
+        vm.prank(admin);
+        weEthInstance.pause();
+        (ok, ret) = helper.seizeThenCall(
+            bob, seizeRecipient, abi.encodeCall(IERC20.transfer, (seizeRecipient, 0.1 ether))
+        );
+        assertFalse(ok, "transfer while paused after seize must revert");
+        assertEq(ret, abi.encodeWithSelector(Pausable.ContractPaused.selector));
+        assertEq(weEthInstance.balanceOf(bob), 0, "bob seized while paused");
+        assertEq(weEthInstance.balanceOf(seizeRecipient), 2 ether, "recipient got bob's balance");
+        assertEq(weEthInstance.balanceOf(address(helper)), 1 ether, "helper balance unchanged");
+    }
+
+    function test_WeETH_seizeBlacklistedFunds_requiresUpgradeTimelock() public {
+        _aliceWithWeEth(1 ether);
+        vm.prank(owner);
+        blacklisterInstance.blacklistUser(alice);
+
+        vm.prank(admin);
+        vm.expectRevert(RoleRegistry.OnlyUpgradeTimelock.selector);
+        weEthInstance.seizeBlacklistedFunds(alice, seizeRecipient);
+    }
+
+    /// Pins the seizure gate: any mix of roles other than UPGRADE_TIMELOCK_ROLE reverts, and a
+    /// holder of only UPGRADE_TIMELOCK_ROLE succeeds.
+    function testFuzz_WeETH_seize_onlyUpgradeTimelock(address caller, uint16 roleMask) public {
+        _assumeRoleless(caller);
+        bytes32 upgradeTimelockRole = roleRegistryInstance.UPGRADE_TIMELOCK_ROLE();
+        _grantRoleMask(caller, roleMask, upgradeTimelockRole);
+
+        _aliceWithWeEth(1 ether);
+        vm.prank(owner);
+        blacklisterInstance.blacklistUser(alice);
+        uint256 aliceBalance = weEthInstance.balanceOf(alice);
+
+        vm.prank(caller);
+        vm.expectRevert(RoleRegistry.OnlyUpgradeTimelock.selector);
+        weEthInstance.seizeBlacklistedFunds(alice, seizeRecipient);
+
+        address upgradeTimelockOnly = makeAddr("upgradeTimelockOnly");
+        _grantSingleRole(upgradeTimelockOnly, upgradeTimelockRole);
+        vm.prank(upgradeTimelockOnly);
+        weEthInstance.seizeBlacklistedFunds(alice, seizeRecipient);
+        assertEq(weEthInstance.balanceOf(seizeRecipient), aliceBalance);
+    }
+
+    function test_WeETH_seizeBlacklistedFunds_revertsWhenUserNotBlacklisted() public {
+        _aliceWithWeEth(1 ether);
+
+        vm.prank(owner);
+        vm.expectRevert(abi.encodeWithSelector(WeETH.UserNotBlacklisted.selector, alice));
+        weEthInstance.seizeBlacklistedFunds(alice, seizeRecipient);
+    }
+
+    function test_WeETH_seizeBlacklistedFunds_revertsForBadRecipient() public {
+        _aliceWithWeEth(1 ether);
+        vm.prank(owner);
+        blacklisterInstance.blacklistUser(alice);
+
+        vm.prank(owner);
+        vm.expectRevert(WeETH.ZeroAddress.selector);
+        weEthInstance.seizeBlacklistedFunds(alice, address(0));
+
+        vm.prank(owner);
+        blacklisterInstance.blacklistUser(seizeRecipient);
+        vm.prank(owner);
+        _expectBlacklistedRevert(seizeRecipient);
+        weEthInstance.seizeBlacklistedFunds(alice, seizeRecipient);
+    }
+
     address pauseUntilPauser = makeAddr("pauseUntilPauser");
     address unpauseUntilUnpauser = makeAddr("unpauseUntilUnpauser");
     address pauseUntilDurationSetter = makeAddr("pauseUntilDurationSetter");
@@ -682,13 +853,9 @@ contract WeETHTest is TestSetup {
     function _grantPauseUntilRoles() internal {
         vm.startPrank(roleRegistryInstance.owner());
         roleRegistryInstance.grantRole(roleRegistryInstance.SUPER_GUARDIAN_ROLE(), pauseUntilPauser);
-        roleRegistryInstance.grantRole(roleRegistryInstance.OPERATION_MULTISIG_ROLE(), unpauseUntilUnpauser);
+        roleRegistryInstance.grantRole(roleRegistryInstance.SUPER_GUARDIAN_ROLE(), unpauseUntilUnpauser);
         roleRegistryInstance.grantRole(roleRegistryInstance.OPERATION_TIMELOCK_ROLE(), pauseUntilDurationSetter);
         vm.stopPrank();
-        // Foundry's default block.timestamp is too small to clear the cooldown
-        // check on the very first pause (lastPauseTimestamp[0] = 0 ⇒ trips
-        // 0 + MAX_PAUSE_DURATION + PAUSER_UNTIL_COOLDOWN > block.timestamp).
-        if (block.timestamp < 1_700_000_000) vm.warp(1_700_000_000);
 
         // Resolve before prank — nested staticcall otherwise consumes the prank.
         uint256 maxDuration = weEthInstance.MAX_PAUSE_DURATION();
@@ -720,7 +887,7 @@ contract WeETHTest is TestSetup {
         weEthInstance.pauseUntil();
 
         vm.prank(bob);
-        vm.expectRevert(RoleRegistry.OnlyOperatingMultisig.selector);
+        vm.expectRevert(RoleRegistry.OnlySuperGuardian.selector);
         weEthInstance.unpauseUntil();
 
         vm.prank(unpauseUntilUnpauser);
@@ -747,7 +914,7 @@ contract WeETHTest is TestSetup {
         weEthInstance.pauseUntil();
     }
 
-    function test_WeETH_pauseContractUntil_cooldownEnforced() public {
+    function test_WeETH_pauseContractUntil_samePauserCanRepauseAfterUnpause() public {
         _grantPauseUntilRoles();
 
         vm.prank(pauseUntilPauser);
@@ -756,15 +923,10 @@ contract WeETHTest is TestSetup {
         vm.prank(unpauseUntilUnpauser);
         weEthInstance.unpauseUntil();
 
-        // Past MAX_PAUSE_DURATION but inside cooldown window — should still revert.
-        vm.warp(block.timestamp + weEthInstance.MAX_PAUSE_DURATION() + 1);
-        vm.prank(pauseUntilPauser);
-        vm.expectRevert(PausableUntil.PauserCooldownStillActive.selector);
-        weEthInstance.pauseUntil();
-
-        vm.warp(block.timestamp + weEthInstance.PAUSER_UNTIL_COOLDOWN());
+        // No per-pauser cooldown: the same pauser can re-pause in the same block.
         vm.prank(pauseUntilPauser);
         weEthInstance.pauseUntil();
+        assertEq(_weETHPausedUntil(), block.timestamp + weEthInstance.MAX_PAUSE_DURATION());
     }
 
     // ---- pause-until blocks every token movement ----------------------------

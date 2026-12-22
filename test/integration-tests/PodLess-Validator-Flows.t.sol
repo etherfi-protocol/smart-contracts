@@ -46,8 +46,7 @@ contract PodLessValidatorFlowsIntegrationTest is TestSetup, Deployed {
             roleRegistry: address(roleRegistryInstance),
             priorityWithdrawalQueue: address(priorityQueueInstance),
             blacklister: address(blacklisterInstance),
-            etherFiAdminContract: address(etherFiAdminInstance),
-            membershipManager: address(membershipManagerInstance)
+            etherFiAdminContract: address(etherFiAdminInstance)
         }));
         address lpOwner = roleRegistryInstance.owner();
         vm.prank(lpOwner);
@@ -247,6 +246,17 @@ contract PodLessValidatorFlowsIntegrationTest is TestSetup, Deployed {
         liquidityPoolInstance.registerValidatorSpawner(spawner);
     }
 
+    /// @dev A spin-up sends 32 ETH out of the LP (the 1 ETH leg plus the oracle's 31 ETH), and the live LP
+    ///      balance moves with deposits and withdrawals. Deposit that much so the test never depends on
+    ///      whatever liquidity mainnet holds at the fork block.
+    function _fundLiquidityPool() internal {
+        address funder = vm.addr(0xF00D);
+        uint256 amount = 32 ether;
+        vm.deal(funder, amount);
+        vm.prank(funder);
+        liquidityPoolInstance.deposit{value: amount}();
+    }
+
     /// @dev Builds 1-ETH deposit data against whatever the node's credential target is.
     function _buildCreationDepositData(address etherFiNode)
         internal
@@ -273,6 +283,7 @@ contract PodLessValidatorFlowsIntegrationTest is TestSetup, Deployed {
         returns (address etherFiNode, uint256 outDelta)
     {
         uint256 bidId = _whitelistSpawnerAndBid(spawner);
+        _fundLiquidityPool();
 
         vm.prank(OPERATING_TIMELOCK);
         etherFiNode = stakingManagerInstance.instantiateEtherFiNode(createEigenPod);

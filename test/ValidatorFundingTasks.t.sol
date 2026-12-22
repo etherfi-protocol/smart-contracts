@@ -497,7 +497,7 @@ contract ValidatorFundingTasksTest is ValidatorFundingFixture {
         vm.startPrank(bob);
         liquidityPoolInstance.deposit{value: 100 ether}();
         eETHInstance.approve(address(liquidityPoolInstance), 40 ether);
-        uint256 requestId = liquidityPoolInstance.requestWithdraw(bob, 40 ether);
+        uint256 requestId = liquidityPoolInstance.requestWithdraw(bob, 40 ether)[0];
         vm.stopPrank();
 
         uint256 freeAfterFinalization = liquidityPoolInstance.totalValueInLp() - 40 ether;

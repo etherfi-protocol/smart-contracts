@@ -44,7 +44,8 @@ abstract contract LiquidReferBaseTest is Test {
         (user, userPrivateKey) = makeAddrAndKey("user");
         referrer = makeAddr("referrer");
 
-        LiquidRefer implementation = new LiquidRefer();
+        // Upgrade auth is not exercised here; see LiquidReferUpgradeAuth.t.sol
+        LiquidRefer implementation = new LiquidRefer(makeAddr("roleRegistry"));
         bytes memory initData = abi.encodeWithSelector(LiquidRefer.initialize.selector, owner);
         proxy = address(new ERC1967Proxy(address(implementation), initData));
         liquidRefer = LiquidRefer(payable(proxy));

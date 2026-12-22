@@ -138,8 +138,7 @@ contract ValidatorFundingUpgrade is Script, Deployed {
                     roleRegistry: address(cur.roleRegistry()),
                     priorityWithdrawalQueue: address(cur.priorityWithdrawalQueue()),
                     blacklister: address(cur.blacklister()),
-                    etherFiAdminContract: cur.etherFiAdminContract(),
-                    membershipManager: cur.membershipManager()
+                    etherFiAdminContract: cur.etherFiAdminContract()
                 })
             )
         );
