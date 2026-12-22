@@ -5,7 +5,9 @@ import "@tests/TestSetup.sol";
 import "@etherfi/withdrawals/WeETHWithdrawAdapter.sol";
 
 /// @notice Mainnet-fork tests for requestWithdrawBatch splitting amounts above maxWithdrawAmount (STAKE-2477,
-///         SEC-1659). Runs the upgraded LiquidityPool against live eETH, weETH and WithdrawRequestNFT state.
+///         SEC-1659). Runs the upgraded LiquidityPool against live eETH, weETH and WithdrawRequestNFT state, and
+///         shows the live WeETHWithdrawAdapter keeps working against it because requestWithdraw still returns
+///         a single uint256.
 ///
 /// Requires MAINNET_RPC_URL.
 contract SplitWithdrawRequestForkTest is TestSetup {
@@ -77,6 +79,38 @@ contract SplitWithdrawRequestForkTest is TestSetup {
         assertEq(ids.length, 2, "chunk count");
         assertEq(withdrawRequestNFTInstance.getRequest(ids[0]).amountOfEEth, amount - min);
         assertEq(withdrawRequestNFTInstance.getRequest(ids[1]).amountOfEEth, min);
+    }
+
+    function test_fork_eEth_requestWithdraw_aboveMax_reverts() public {
+        uint256 amount = liquidityPoolInstance.maxWithdrawAmount() + 1 ether;
+        _fundEEth(amount);
+
+        vm.startPrank(user);
+        eETHInstance.approve(address(liquidityPoolInstance), amount);
+        vm.expectRevert(LiquidityPool.InvalidWithdrawalAmount.selector);
+        liquidityPoolInstance.requestWithdraw(user, amount);
+        vm.stopPrank();
+    }
+
+    /// @dev The upgraded pool keeps requestWithdraw's uint256 return, so the live adapter still returns
+    ///      the real request id when it is not upgraded in the same batch.
+    function test_fork_liveAdapter_requestWithdraw_returnsRequestId() public {
+        _rollBackAdapterToLive();
+        uint256 amount = 10 ether;
+        _fundEEth(amount);
+        vm.startPrank(user);
+        eETHInstance.approve(address(weEthInstance), amount);
+        uint256 weEthAmount = weEthInstance.wrap(amount);
+        IERC20(address(weEthInstance)).approve(address(weEthWithdrawAdapterInstance), weEthAmount);
+        uint256 nextIdBefore = withdrawRequestNFTInstance.nextRequestId();
+        uint256 requestId = weEthWithdrawAdapterInstance.requestWithdraw(weEthAmount, user);
+        vm.stopPrank();
+
+        assertEq(requestId, nextIdBefore, "live adapter returns the real request id");
+        assertEq(withdrawRequestNFTInstance.ownerOf(requestId), user, "recipient owns the request");
+        assertApproxEqAbs(
+            withdrawRequestNFTInstance.getRequest(requestId).amountOfEEth, amount, 2, "request holds the unwrapped eETH"
+        );
     }
 
     function test_fork_upgradedAdapter_weEth_batch_aboveMax_splits() public {
