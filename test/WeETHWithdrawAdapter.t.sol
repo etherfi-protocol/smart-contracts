@@ -175,6 +175,20 @@ contract WeETHWithdrawAdapterTest is TestSetup {
         adapter.requestWithdrawWithPermit(0.5 ether, bob, emptyPermit);
     }
 
+    function test_requestWithdrawBatch_blockedByPauseContractUntil() public {
+        _setupUserWithWeETH(bob, 1 ether, 1 ether);
+
+        _grantPauseUntilRoles();
+        vm.prank(pauseUntilPauser);
+        adapter.pauseUntil();
+
+        vm.prank(bob);
+        vm.expectRevert(
+            abi.encodeWithSelector(PausableUntil.ContractPausedUntil.selector, _pausedUntil())
+        );
+        adapter.requestWithdrawBatch(0.5 ether, bob);
+    }
+
     function test_requestWithdraw_unblockedAfterPauseExpires() public {
         _setupUserWithWeETH(bob, 1 ether, 1 ether);
 
@@ -223,6 +237,17 @@ contract WeETHWithdrawAdapterTest is TestSetup {
         vm.prank(bob);
         _expectBlacklistedRevert(bob);
         adapter.requestWithdraw(0.5 ether, bob);
+    }
+
+    function test_requestWithdrawBatch_blockedByBlacklist() public {
+        _setupUserWithWeETH(bob, 1 ether, 1 ether);
+
+        vm.prank(owner);
+        blacklisterInstance.blacklistUser(bob);
+
+        vm.prank(bob);
+        _expectBlacklistedRevert(bob);
+        adapter.requestWithdrawBatch(0.5 ether, bob);
     }
 
     function test_requestWithdrawWithPermit_blockedByBlacklist() public {
@@ -313,6 +338,28 @@ contract WeETHWithdrawAdapterTest is TestSetup {
             address(roleRegistryInstance),
             address(0)
         );
+    }
+
+    function test_requestWithdraw_abovePoolMax_reverts() public {
+        uint256 max = liquidityPoolInstance.maxWithdrawAmount();
+        _setupUserWithWeETH(bob, 2 * max + 500 ether, type(uint256).max);
+        uint256 weEthAmount = weEthInstance.balanceOf(bob);
+
+        vm.prank(bob);
+        vm.expectRevert(LiquidityPool.InvalidWithdrawalAmount.selector);
+        adapter.requestWithdraw(weEthAmount, bob);
+    }
+
+    function test_requestWithdrawBatch_zero_reverts() public {
+        vm.prank(bob);
+        vm.expectRevert(WeETHWithdrawAdapter.ZeroAmount.selector);
+        adapter.requestWithdrawBatch(0, bob);
+    }
+
+    function test_requestWithdrawBatch_zeroRecipient_reverts() public {
+        vm.prank(bob);
+        vm.expectRevert(WeETHWithdrawAdapter.ZeroAddress.selector);
+        adapter.requestWithdrawBatch(1 ether, address(0));
     }
 
     function test_requestWithdrawBatch_abovePoolMax_splits() public {

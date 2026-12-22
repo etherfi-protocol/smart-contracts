@@ -1463,6 +1463,18 @@ contract LiquidityPoolTest is TestSetup {
         vm.stopPrank();
     }
 
+    function test_RequestWithdrawFailsIfAmountExceedsUint96() public {
+        uint256 tooLargeAmount = uint256(type(uint96).max) + 1;
+        vm.deal(alice, tooLargeAmount);
+        
+        vm.startPrank(alice);
+        liquidityPoolInstance.deposit{value: tooLargeAmount}();
+        eETHInstance.approve(address(liquidityPoolInstance), tooLargeAmount);
+        vm.expectRevert(LiquidityPool.InvalidWithdrawalAmount.selector);
+        liquidityPoolInstance.requestWithdraw(alice, tooLargeAmount);
+        vm.stopPrank();
+    }
+
     function test_UnregisterValidatorSpawnerWhenNotRegistered() public {
         vm.startPrank(alice);
         vm.expectRevert(LiquidityPool.NotRegistered.selector);
@@ -2004,9 +2016,24 @@ contract LiquidityPoolTest is TestSetup {
         assertEq(request.amountOfEEth, amt, "maxWithdrawAmount request should be created");
     }
 
-    /// @dev Via the user-facing `requestWithdraw`, dust (< MIN) reverts with InvalidWithdrawalAmount
-    function test_requestWithdraw_userFlow_dustRevertsWithInvalidWithdrawalAmount() public {
+    function test_requestWithdraw_aboveMax_reverts() public {
+        uint96 amt = uint96(liquidityPoolInstance.maxWithdrawAmount()) + 1;
+
+        vm.deal(bob, uint256(amt) + 1 ether);
+        vm.startPrank(bob);
+        liquidityPoolInstance.deposit{value: uint256(amt) + 1 ether}();
+        eETHInstance.approve(address(liquidityPoolInstance), amt);
+        vm.expectRevert(LiquidityPool.InvalidWithdrawalAmount.selector);
+        liquidityPoolInstance.requestWithdraw(bob, amt);
+        vm.stopPrank();
+    }
+
+    /// @dev Via the user-facing `requestWithdraw`:
+    ///        - dust (< MIN) reverts with InvalidWithdrawalAmount
+    ///        - large (> MAX) still reverts with InvalidWithdrawalAmount
+    function test_requestWithdraw_userFlow_dustRevertsWithInvalidWithdrawalAmount_largeRevertsWithInvalidWithdrawalAmount() public {
         uint256 dust = liquidityPoolInstance.minWithdrawAmount() - 1;
+        uint256 large = liquidityPoolInstance.maxWithdrawAmount() + 1 ether;
 
         vm.deal(bob, dust);
         vm.startPrank(bob);
@@ -2016,6 +2043,9 @@ contract LiquidityPoolTest is TestSetup {
 
         vm.expectRevert(LiquidityPool.InvalidWithdrawalAmount.selector);
         liquidityPoolInstance.requestWithdraw(bob, dust);
+
+        vm.expectRevert(LiquidityPool.InvalidWithdrawalAmount.selector);
+        liquidityPoolInstance.requestWithdraw(bob, large);
         vm.stopPrank();
     }
 
@@ -2186,6 +2216,28 @@ contract LiquidityPoolTest is TestSetup {
         expected[1] = 999.9990001 ether;
         expected[2] = 0.001 ether;
         _assertChunks(_requestSplit(2000.0000001 ether), expected);
+    }
+
+    function test_requestWithdrawBatch_zero_reverts() public {
+        vm.prank(bob);
+        vm.expectRevert(LiquidityPool.InvalidWithdrawalAmount.selector);
+        liquidityPoolInstance.requestWithdrawBatch(bob, 0);
+    }
+
+    function test_requestWithdrawBatch_blockedByPauseContractUntil() public {
+        vm.deal(bob, 1 ether);
+        vm.prank(bob);
+        liquidityPoolInstance.deposit{value: 1 ether}();
+
+        _grantLpPauseUntilRoles();
+        vm.prank(lpPauseUntilPauser);
+        liquidityPoolInstance.pauseUntil();
+
+        vm.prank(bob);
+        vm.expectRevert(
+            abi.encodeWithSelector(PausableUntil.ContractPausedUntil.selector, _lpPausedUntil())
+        );
+        liquidityPoolInstance.requestWithdrawBatch(bob, 1 ether);
     }
 
     function test_requestWithdrawBatch_aboveBalance_revertsWithNoRequests() public {

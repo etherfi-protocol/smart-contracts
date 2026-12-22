@@ -217,6 +217,25 @@ contract BlacklistTest is TestSetup {
         liquidityPoolInstance.requestWithdrawWithPermit(alice, 1 ether, permit);
     }
 
+    function test_blacklist_LiquidityPool_requestWithdrawBatch_reverts() public {
+        vm.prank(blacklisted);
+        _expectBlacklistedRevert(blacklisted);
+        liquidityPoolInstance.requestWithdrawBatch(alice, 1 ether);
+    }
+
+    function test_blacklist_LiquidityPool_requestWithdrawBatch_reverts_blacklisted_recipient() public {
+        vm.prank(alice);
+        _expectBlacklistedRevert(blacklisted);
+        liquidityPoolInstance.requestWithdrawBatch(blacklisted, 1 ether);
+    }
+
+    function test_blacklist_LiquidityPool_requestWithdrawBatchWithPermit_reverts() public {
+        ILiquidityPool.PermitInput memory permit;
+        vm.prank(blacklisted);
+        _expectBlacklistedRevert(blacklisted);
+        liquidityPoolInstance.requestWithdrawBatchWithPermit(alice, 1 ether, permit);
+    }
+
     // -------------------------------------------------------------------------
     // Liquifier
     // -------------------------------------------------------------------------
