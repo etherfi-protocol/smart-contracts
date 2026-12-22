@@ -71,7 +71,8 @@ contract UpgradeFromLiveImplsTest is Test, Deployed {
     // Validator pubkey linked on mainnet (test/behaviour-tests/pectra-fork-tests/EL-withdrawals.t.sol)
     bytes internal constant PK_80194 = hex"b86cb11d564b29a38cdc8a3f1f9c35e6dcd2d0f85f40da60f745e479ba42b4548c83a2b049cf02277fceaa9b421d0039";
 
-    uint256 internal constant ERM_ST_ETH_FEE_EXEMPT_SLOT = 252;
+    uint256 internal constant ERM_HAS_CUSTOM_ST_ETH_FEE_SLOT = 252;
+    uint256 internal constant ERM_CUSTOM_ST_ETH_FEE_SLOT = 253;
     // OpenZeppelin ERC1967Upgrade._IMPLEMENTATION_SLOT
     bytes32 internal constant ERC1967_IMPLEMENTATION_SLOT = 0x360894a13ba1a3210667c828492db98dca3e2076cc3735a920a3ca505d382bbc;
 
@@ -126,27 +127,33 @@ contract UpgradeFromLiveImplsTest is Test, Deployed {
         _compareProbes();
     }
 
-    /// @notice RedemptionManager appends `stEthFeeExempt` at slot 252. The slot must be empty on the
-    ///         live proxy, read false for every address after the upgrade, and actually be the
-    ///         mapping's root (so the layout claim in #503 holds).
-    function test_redemptionManager_stEthFeeExemptSlotIsFreshAndCorrect() public {
+    /// @notice RedemptionManager appends `hasCustomStEthFee` at slot 252 and `customStEthFeeInBps` at
+    ///         slot 253. Both slots must be empty on the live proxy, read empty for every address after
+    ///         the upgrade, and actually be the mappings' roots (so the layout claim in #503 holds).
+    function test_redemptionManager_customStEthFeeSlotsAreFreshAndCorrect() public {
         address random = makeAddr("random-redeemer");
-        bytes32 entrySlot = keccak256(abi.encode(random, ERM_ST_ETH_FEE_EXEMPT_SLOT));
+        bytes32 flagSlot = keccak256(abi.encode(random, ERM_HAS_CUSTOM_ST_ETH_FEE_SLOT));
+        bytes32 feeSlot = keccak256(abi.encode(random, ERM_CUSTOM_ST_ETH_FEE_SLOT));
 
-        assertEq(vm.load(ETHERFI_REDEMPTION_MANAGER, bytes32(ERM_ST_ETH_FEE_EXEMPT_SLOT)), bytes32(0), "ERM slot 252 not empty before upgrade");
-        assertEq(vm.load(ETHERFI_REDEMPTION_MANAGER, entrySlot), bytes32(0), "ERM stEthFeeExempt entry not empty before upgrade");
+        assertEq(vm.load(ETHERFI_REDEMPTION_MANAGER, bytes32(ERM_HAS_CUSTOM_ST_ETH_FEE_SLOT)), bytes32(0), "ERM slot 252 not empty before upgrade");
+        assertEq(vm.load(ETHERFI_REDEMPTION_MANAGER, bytes32(ERM_CUSTOM_ST_ETH_FEE_SLOT)), bytes32(0), "ERM slot 253 not empty before upgrade");
+        assertEq(vm.load(ETHERFI_REDEMPTION_MANAGER, flagSlot), bytes32(0), "ERM hasCustomStEthFee entry not empty before upgrade");
+        assertEq(vm.load(ETHERFI_REDEMPTION_MANAGER, feeSlot), bytes32(0), "ERM customStEthFeeInBps entry not empty before upgrade");
 
         _upgradeAll();
 
         EtherFiRedemptionManager erm = EtherFiRedemptionManager(payable(ETHERFI_REDEMPTION_MANAGER));
-        assertFalse(erm.stEthFeeExempt(random), "stEthFeeExempt(random) true after upgrade");
-        assertFalse(erm.stEthFeeExempt(TREASURY), "stEthFeeExempt(treasury) true after upgrade");
-        assertFalse(erm.stEthFeeExempt(ETHERFI_OPERATING_ADMIN), "stEthFeeExempt(operating admin) true after upgrade");
-        assertFalse(erm.stEthFeeExempt(LIQUIDITY_POOL), "stEthFeeExempt(LP) true after upgrade");
+        assertFalse(erm.hasCustomStEthFee(random), "hasCustomStEthFee(random) true after upgrade");
+        assertFalse(erm.hasCustomStEthFee(TREASURY), "hasCustomStEthFee(treasury) true after upgrade");
+        assertFalse(erm.hasCustomStEthFee(ETHERFI_OPERATING_ADMIN), "hasCustomStEthFee(operating admin) true after upgrade");
+        assertFalse(erm.hasCustomStEthFee(LIQUIDITY_POOL), "hasCustomStEthFee(LP) true after upgrade");
+        assertEq(erm.customStEthFeeInBps(random), 0, "customStEthFeeInBps(random) non-zero after upgrade");
 
-        // Prove the getter reads mapping root 252: write the computed entry slot directly.
-        vm.store(ETHERFI_REDEMPTION_MANAGER, entrySlot, bytes32(uint256(1)));
-        assertTrue(erm.stEthFeeExempt(random), "stEthFeeExempt is not rooted at slot 252");
+        // Prove the getters read mapping roots 252 and 253: write the computed entry slots directly.
+        vm.store(ETHERFI_REDEMPTION_MANAGER, flagSlot, bytes32(uint256(1)));
+        vm.store(ETHERFI_REDEMPTION_MANAGER, feeSlot, bytes32(uint256(7)));
+        assertTrue(erm.hasCustomStEthFee(random), "hasCustomStEthFee is not rooted at slot 252");
+        assertEq(erm.customStEthFeeInBps(random), 7, "customStEthFeeInBps is not rooted at slot 253");
     }
 
     /// @notice The PausableUntil and Pausable state sits in namespaced slots. Checks that
