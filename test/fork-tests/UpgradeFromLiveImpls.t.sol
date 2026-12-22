@@ -48,7 +48,7 @@ interface IUpgradeTo {
 ///   - Liquifier's one-shot `upgradeToAndCall(recoveryImpl, recoverStuckWithdrawals)` step: it
 ///     moves funds by design, so it is tested in LiquifierStuckWithdrawalRecoveryFork.t.sol. This
 ///     test upgrades the Liquifier straight to its final implementation.
-///   - Post-upgrade operations from the rollout (MembershipManager forceExit/sweep, Oracle
+///   - Post-upgrade operations from the rollout (MembershipManager exits/clawback/sweep, Oracle
 ///     setPauseUntilDuration): they change state on purpose.
 ///
 /// Requires MAINNET_RPC_URL. Latest block; no archive node needed.
