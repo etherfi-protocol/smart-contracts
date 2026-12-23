@@ -154,11 +154,11 @@ contract StakeIncidentResponseUpgradeForkTest is Test, StakeIncidentResponseTran
         EtherFiRedemptionManager rm = EtherFiRedemptionManager(payable(ETHERFI_REDEMPTION_MANAGER));
         address eth = rm.ETH_ADDRESS();
 
-        // Live instant liquidity sits below the low watermark; add enough to clear it.
-        address whale = makeAddr("liquidityWhale");
-        vm.deal(whale, 100_000 ether);
-        vm.prank(whale);
-        lp.deposit{value: 100_000 ether}();
+        // Live instant liquidity (about 400 ETH) sits below the 1% low watermark, and a large
+        // deposit would trip the eETH mint rate limit. Lowering the watermark is a loosening, so
+        // the operating timelock does it, as governance would.
+        vm.prank(OPERATING_TIMELOCK);
+        rm.setLowWatermarkInBpsOfTvl(0, eth);
 
         address user = makeAddr("redeemer");
         vm.deal(user, 2 ether);
