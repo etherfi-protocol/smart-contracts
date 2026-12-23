@@ -331,11 +331,9 @@ contract Liquifier is Initializable, UUPSUpgradeable, DeprecatedOZOwnable, Depre
      * @notice Set whether a depositor's stETH is valued 1:1 instead of at the Curve market rate
      * @param _account The depositor address
      * @param _isPar True to value the depositor's stETH 1:1, false to use the market rate
-     * @dev Adding loosens the quote, so it needs the operating timelock; removing needs the operating multisig.
-     *      Par depositors still pass every price feed and Curve deviation check and still pay the token discount.
+     * @dev Adding and removing both need the operating multisig. Par depositors still pass every price feed and Curve deviation check and still pay the token discount.
      */
-    function setStEthParDepositor(address _account, bool _isPar) external {
-        _onlyLimitChange(_isPar);
+    function setStEthParDepositor(address _account, bool _isPar) external onlyOperatingMultisig {
         if (_account == address(0)) revert AddressZero();
         stEthParDepositors[_account] = _isPar;
         emit StEthParDepositorUpdated(_account, _isPar);

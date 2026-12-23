@@ -116,7 +116,7 @@ contract LiquifierStEthParDepositorTest is Test {
         vm.prank(multisig);
         liquifier.updateQuoteStEthWithCurve(true);
 
-        vm.prank(timelock);
+        vm.prank(multisig);
         liquifier.setStEthParDepositor(parDepositor, true);
     }
 
@@ -124,18 +124,18 @@ contract LiquifierStEthParDepositorTest is Test {
     // Gating
     // -----------------------------------------------------------------------
 
-    function test_add_byTimelock_succeeds() public {
+    function test_add_byMultisig_succeeds() public {
         address account = makeAddr("newPar");
         vm.expectEmit(true, false, false, true, address(liquifier));
         emit StEthParDepositorUpdated(account, true);
-        vm.prank(timelock);
+        vm.prank(multisig);
         liquifier.setStEthParDepositor(account, true);
         assertTrue(liquifier.stEthParDepositors(account));
     }
 
-    function test_add_byMultisig_reverts() public {
-        vm.prank(multisig);
-        vm.expectRevert(RoleRegistry.OnlyOperatingTimelock.selector);
+    function test_add_byTimelock_reverts() public {
+        vm.prank(timelock);
+        vm.expectRevert(RoleRegistry.OnlyOperatingMultisig.selector);
         liquifier.setStEthParDepositor(makeAddr("newPar"), true);
     }
 
@@ -155,7 +155,7 @@ contract LiquifierStEthParDepositorTest is Test {
 
     function test_set_byUnauthorized_reverts() public {
         vm.prank(marketDepositor);
-        vm.expectRevert(RoleRegistry.OnlyOperatingTimelock.selector);
+        vm.expectRevert(RoleRegistry.OnlyOperatingMultisig.selector);
         liquifier.setStEthParDepositor(marketDepositor, true);
 
         vm.prank(marketDepositor);
@@ -164,7 +164,7 @@ contract LiquifierStEthParDepositorTest is Test {
     }
 
     function test_set_zeroAddress_reverts() public {
-        vm.prank(timelock);
+        vm.prank(multisig);
         vm.expectRevert(Liquifier.AddressZero.selector);
         liquifier.setStEthParDepositor(address(0), true);
 

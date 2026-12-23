@@ -277,19 +277,18 @@ contract EtherFiRedemptionManager is Initializable, DeprecatedOZPausable, Pausab
      * @notice Sets the stETH exit fee a caller pays in place of the default.
      * @param account The caller whose stETH redemptions use the custom fee
      * @param feeInBps The custom stETH exit fee; zero waives the fee
-     * @dev Lowering the caller's effective stETH fee needs the operating timelock; keeping or
-     *      raising it is instant for the operating multisig
+     * @dev Only the operating multisig can set it
      */
-    function setCustomStEthFee(address account, uint16 feeInBps) external {
+    function setCustomStEthFee(address account, uint16 feeInBps) external onlyOperatingMultisig {
         _updateCustomStEthFee(account, true, feeInBps);
     }
 
     /**
      * @notice Removes a caller's custom stETH exit fee, so the caller pays the default again.
      * @param account The caller whose custom stETH fee is removed
-     * @dev Same gating as setCustomStEthFee, comparing the default fee against the current custom fee
+     * @dev Only the operating multisig can remove it
      */
-    function removeCustomStEthFee(address account) external {
+    function removeCustomStEthFee(address account) external onlyOperatingMultisig {
         _updateCustomStEthFee(account, false, 0);
     }
 
@@ -514,14 +513,12 @@ contract EtherFiRedemptionManager is Initializable, DeprecatedOZPausable, Pausab
     }
 
     /**
-     * @notice Sets or clears a caller's custom stETH exit fee, gated by the fee's direction.
+     * @notice Sets or clears a caller's custom stETH exit fee.
      * @param account The caller to update
      * @param hasCustomFee Whether `account` pays a custom stETH fee after the update
      * @param feeInBps The custom stETH exit fee (zero when clearing)
      */
     function _updateCustomStEthFee(address account, bool hasCustomFee, uint16 feeInBps) internal {
-        uint256 newFeeInBps = hasCustomFee ? feeInBps : tokenToRedemptionInfo[address(lido)].exitFeeInBps;
-        _onlyLimitChange(newFeeInBps < _exitFeeBpsFor(address(lido), account));
         if (account == address(0)) revert InvalidRecipient();
         if (feeInBps > maxExitFeeInBps) revert ExceedsMaxExitFee();
         hasCustomStEthFee[account] = hasCustomFee;
