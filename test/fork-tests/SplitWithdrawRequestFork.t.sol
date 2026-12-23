@@ -4,9 +4,10 @@ pragma solidity ^0.8.13;
 import "@tests/TestSetup.sol";
 import "@etherfi/withdrawals/WeETHWithdrawAdapter.sol";
 
-/// @notice Mainnet-fork tests for requestWithdraw splitting amounts above maxWithdrawAmount (STAKE-2477).
-///         Runs the upgraded LiquidityPool against live eETH, weETH and WithdrawRequestNFT state, and shows
-///         why WeETHWithdrawAdapter must be upgraded in the same batch as the pool.
+/// @notice Mainnet-fork tests for requestWithdrawBatch splitting amounts above maxWithdrawAmount (STAKE-2477,
+///         SEC-1659). Runs the upgraded LiquidityPool against live eETH, weETH and WithdrawRequestNFT state, and
+///         shows the live WeETHWithdrawAdapter keeps working against it because requestWithdraw still returns
+///         a single uint256.
 ///
 /// Requires MAINNET_RPC_URL.
 contract SplitWithdrawRequestForkTest is TestSetup {
@@ -36,7 +37,7 @@ contract SplitWithdrawRequestForkTest is TestSetup {
         WeETHWithdrawAdapter(address(weEthWithdrawAdapterInstance)).upgradeTo(LIVE_ADAPTER_IMPL);
     }
 
-    function test_fork_eEth_aboveMax_splitsAgainstLiveState() public {
+    function test_fork_eEth_batch_aboveMax_splitsAgainstLiveState() public {
         uint256 max = liquidityPoolInstance.maxWithdrawAmount();
         uint256 amount = 2 * max + 500 ether;
         _fundEEth(amount);
@@ -46,7 +47,7 @@ contract SplitWithdrawRequestForkTest is TestSetup {
 
         vm.startPrank(user);
         eETHInstance.approve(address(liquidityPoolInstance), amount);
-        uint256[] memory ids = liquidityPoolInstance.requestWithdraw(user, amount);
+        uint256[] memory ids = liquidityPoolInstance.requestWithdrawBatch(user, amount);
         vm.stopPrank();
 
         assertEq(ids.length, 3, "chunk count");
@@ -64,7 +65,7 @@ contract SplitWithdrawRequestForkTest is TestSetup {
         );
     }
 
-    function test_fork_eEth_belowMinRemainder_toppedUp() public {
+    function test_fork_eEth_batch_belowMinRemainder_toppedUp() public {
         uint256 max = liquidityPoolInstance.maxWithdrawAmount();
         uint256 min = liquidityPoolInstance.minWithdrawAmount();
         uint256 amount = max + min / 100;
@@ -72,7 +73,7 @@ contract SplitWithdrawRequestForkTest is TestSetup {
 
         vm.startPrank(user);
         eETHInstance.approve(address(liquidityPoolInstance), amount);
-        uint256[] memory ids = liquidityPoolInstance.requestWithdraw(user, amount);
+        uint256[] memory ids = liquidityPoolInstance.requestWithdrawBatch(user, amount);
         vm.stopPrank();
 
         assertEq(ids.length, 2, "chunk count");
@@ -80,9 +81,20 @@ contract SplitWithdrawRequestForkTest is TestSetup {
         assertEq(withdrawRequestNFTInstance.getRequest(ids[1]).amountOfEEth, min);
     }
 
-    /// @dev Upgrading the pool without the adapter breaks weETH withdrawals: the live adapter decodes the
-    ///      pool's uint256[] return as a single uint256 and hands the caller the array offset (32) as its id.
-    function test_fork_liveAdapter_misreadsArrayReturn() public {
+    function test_fork_eEth_requestWithdraw_aboveMax_reverts() public {
+        uint256 amount = liquidityPoolInstance.maxWithdrawAmount() + 1 ether;
+        _fundEEth(amount);
+
+        vm.startPrank(user);
+        eETHInstance.approve(address(liquidityPoolInstance), amount);
+        vm.expectRevert(LiquidityPool.InvalidWithdrawalAmount.selector);
+        liquidityPoolInstance.requestWithdraw(user, amount);
+        vm.stopPrank();
+    }
+
+    /// @dev The upgraded pool keeps requestWithdraw's uint256 return, so the live adapter still returns
+    ///      the real request id when it is not upgraded in the same batch.
+    function test_fork_liveAdapter_requestWithdraw_returnsRequestId() public {
         _rollBackAdapterToLive();
         uint256 amount = 10 ether;
         _fundEEth(amount);
@@ -91,18 +103,17 @@ contract SplitWithdrawRequestForkTest is TestSetup {
         uint256 weEthAmount = weEthInstance.wrap(amount);
         IERC20(address(weEthInstance)).approve(address(weEthWithdrawAdapterInstance), weEthAmount);
         uint256 nextIdBefore = withdrawRequestNFTInstance.nextRequestId();
-        (bool ok, bytes memory ret) = address(weEthWithdrawAdapterInstance).call(
-            abi.encodeWithSignature("requestWithdraw(uint256,address)", weEthAmount, user)
-        );
+        uint256 requestId = weEthWithdrawAdapterInstance.requestWithdraw(weEthAmount, user);
         vm.stopPrank();
 
-        assertTrue(ok, "live adapter call succeeds");
-        assertEq(abi.decode(ret, (uint256)), 32, "returns the array offset, not the request id");
-        assertTrue(nextIdBefore != 32, "the real id differs");
-        assertEq(withdrawRequestNFTInstance.ownerOf(nextIdBefore), user, "the request itself was created");
+        assertEq(requestId, nextIdBefore, "live adapter returns the real request id");
+        assertEq(withdrawRequestNFTInstance.ownerOf(requestId), user, "recipient owns the request");
+        assertApproxEqAbs(
+            withdrawRequestNFTInstance.getRequest(requestId).amountOfEEth, amount, 2, "request holds the unwrapped eETH"
+        );
     }
 
-    function test_fork_upgradedAdapter_weEth_aboveMax_splits() public {
+    function test_fork_upgradedAdapter_weEth_batch_aboveMax_splits() public {
         uint256 max = liquidityPoolInstance.maxWithdrawAmount();
         uint256 eEthIn = 2 * max + 250 ether;
         _fundEEth(eEthIn);
@@ -112,7 +123,7 @@ contract SplitWithdrawRequestForkTest is TestSetup {
         uint256 weEthAmount = weEthInstance.wrap(eEthIn);
         IERC20(address(weEthInstance)).approve(address(weEthWithdrawAdapterInstance), weEthAmount);
         uint256 expectedEEth = weEthInstance.getEETHByWeETH(weEthAmount);
-        uint256[] memory ids = weEthWithdrawAdapterInstance.requestWithdraw(weEthAmount, user);
+        uint256[] memory ids = weEthWithdrawAdapterInstance.requestWithdrawBatch(weEthAmount, user);
         vm.stopPrank();
 
         assertEq(ids.length, 3, "chunk count");

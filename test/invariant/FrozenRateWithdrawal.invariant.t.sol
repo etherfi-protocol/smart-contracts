@@ -19,9 +19,10 @@ import "./handlers/FrozenRateWithdrawalHandler.sol";
 ///         - (F-022) Tolerance boundary explicit fuzz op.
 ///         - (F-026) invalidate / validate / seize state transitions exercised.
 ///         - (F-027) Cancel exercises both pending and finalized branches.
-///         - (PR #503) WRN requests may exceed maxWithdrawAmount and the
-///           handler moves min / max, so split requests are tracked chunk by
-///           chunk and every solvency invariant below covers them.
+///         - (PR #503) WRN requests go through requestWithdrawBatch, may
+///           exceed maxWithdrawAmount and the handler moves min / max, so split
+///           requests are tracked chunk by chunk and every solvency invariant
+///           below covers them.
 ///
 /// forge-config: default.invariant.runs = 256
 /// forge-config: default.invariant.depth = 64
@@ -138,7 +139,7 @@ contract FrozenRateWithdrawalInvariantTest is TestSetup {
     // SPLIT WITHDRAWALS (PR #503)
     // =====================================================================
 
-    /// @dev Requests above maxWithdrawAmount return ceil(amount / max) consecutive ids whose
+    /// @dev requestWithdrawBatch calls above maxWithdrawAmount return ceil(amount / max) consecutive ids whose
     ///      amounts sum to the request, each in [min, max] while max >= 2 * min (below min is a
     ///      documented edge when max < 2 * min, counted not flagged), and whose shareOfEEth sum
     ///      equals both the requester's share debit and the WRN's share credit.

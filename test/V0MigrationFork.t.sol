@@ -9,7 +9,7 @@ import "@scripts/operations/v0-migration/MembershipV0Migrator.sol";
 
 /// @notice Fork test for the V0 → V1 batch migration. Confirms every V0 NFT in
 ///         v0_ids_flat.json gets fully migrated (no leftovers). Exiting migrated
-///         NFTs is covered by `forceExit` in MembershipDeprecationUpgradeFork.t.sol.
+///         NFTs is covered by `unwrapForEEthAndBurn` in MembershipDeprecationUpgradeFork.t.sol.
 ///
 /// Rebase routing is no longer a MembershipManager concern (EARN-1440 routes
 /// rebase EtherFiAdmin → LiquidityPool directly), so it is covered separately

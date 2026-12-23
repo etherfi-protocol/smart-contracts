@@ -2490,7 +2490,7 @@ contract SecurityUpgradesScript is Script, SecurityUpgradesConstants, Utils {
         vm.startPrank(user);
         lp.deposit{value: amount}();
         eeth.approve(address(lp), amount);
-        uint256 requestId = lp.requestWithdraw(user, amount)[0];
+        uint256 requestId = lp.requestWithdraw(user, amount);
         vm.stopPrank();
         require(wrn.ownerOf(requestId) == user, "flow.withdraw: NFT not owned by requester");
         require(wrn.getRequest(requestId).isValid, "flow.withdraw: request not valid");

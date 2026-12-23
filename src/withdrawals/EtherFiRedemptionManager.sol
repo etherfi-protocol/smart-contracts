@@ -43,8 +43,10 @@ contract EtherFiRedemptionManager is Initializable, DeprecatedOZPausable, Pausab
     //---------------------------------  STATE-VARIABLES  ----------------------------------
     //--------------------------------------------------------------------------------------
     mapping(address => RedemptionInfo) public tokenToRedemptionInfo;
-    /// @notice Callers that pay no exit fee when redeeming to stETH (ETH redemptions still pay)
-    mapping(address => bool) public stEthFeeExempt;
+    /// @notice Callers that pay `customStEthFeeInBps` instead of the default exit fee when redeeming to stETH (ETH redemptions still pay the default)
+    mapping(address => bool) public hasCustomStEthFee;
+    /// @notice The stETH exit fee a caller with `hasCustomStEthFee` pays; zero waives the fee
+    mapping(address => uint16) public customStEthFeeInBps;
 
     //--------------------------------------------------------------------------------------
     //---------------------------------  IMMUTABLES  --------------------------------------
@@ -77,7 +79,7 @@ contract EtherFiRedemptionManager is Initializable, DeprecatedOZPausable, Pausab
     //--------------------------------------------------------------------------------------
     event Redeemed(address indexed receiver, uint256 redemptionAmount, uint256 feeAmountToTreasury, uint256 feeAmountToStakers, address token);
     event DustSwept(address indexed token, address indexed to, uint256 amount);
-    event StEthFeeExemptionUpdated(address indexed account, bool exempt);
+    event CustomStEthFeeUpdated(address indexed account, bool hasCustomFee, uint16 feeInBps);
 
     //--------------------------------------------------------------------------------------
     //---------------------------------  ERRORS  -------------------------------------------
@@ -272,18 +274,23 @@ contract EtherFiRedemptionManager is Initializable, DeprecatedOZPausable, Pausab
     }
 
     /**
-     * @notice Adds or removes a caller from the stETH exit-fee exemption list.
-     * @param account The caller whose stETH redemptions are fee-exempt
-     * @param exempt True to waive the stETH exit fee for `account`, false to charge it again
-     * @dev Waiving a fee is gated by the operating timelock; charging it again is instant for the
-     *      operating multisig. Each role can only move the list its own way.
+     * @notice Sets the stETH exit fee a caller pays in place of the default.
+     * @param account The caller whose stETH redemptions use the custom fee
+     * @param feeInBps The custom stETH exit fee; zero waives the fee
+     * @dev Lowering the caller's effective stETH fee needs the operating timelock; keeping or
+     *      raising it is instant for the operating multisig
      */
-    function setStEthFeeExempt(address account, bool exempt) external {
-        if (exempt) roleRegistry.onlyOperatingTimelock(msg.sender);
-        else roleRegistry.onlyOperatingMultisig(msg.sender);
-        if (account == address(0)) revert InvalidRecipient();
-        stEthFeeExempt[account] = exempt;
-        emit StEthFeeExemptionUpdated(account, exempt);
+    function setCustomStEthFee(address account, uint16 feeInBps) external {
+        _updateCustomStEthFee(account, true, feeInBps);
+    }
+
+    /**
+     * @notice Removes a caller's custom stETH exit fee, so the caller pays the default again.
+     * @param account The caller whose custom stETH fee is removed
+     * @dev Same gating as setCustomStEthFee, comparing the default fee against the current custom fee
+     */
+    function removeCustomStEthFee(address account) external {
+        _updateCustomStEthFee(account, false, 0);
     }
 
     /**
@@ -478,7 +485,7 @@ contract EtherFiRedemptionManager is Initializable, DeprecatedOZPausable, Pausab
      * @notice Calculates the redemption amount.
      * @param ethAmount The amount of ETH to redeem.
      * @param token The token to redeem to (ETH or stETH).
-     * @param account The redeeming caller, whose stETH fee exemption applies.
+     * @param account The redeeming caller, whose custom stETH fee applies.
      * @return eEthShares The amount of eETH shares to redeem.
      * @return eEthAmountToReceiver The amount of ETH to receiver.
      * @return eEthFeeAmountToTreasury The amount of eETH to treasury.
@@ -499,11 +506,27 @@ contract EtherFiRedemptionManager is Initializable, DeprecatedOZPausable, Pausab
      * @notice The exit fee `account` pays when redeeming to `token`.
      * @param token The token to redeem to (ETH or stETH).
      * @param account The redeeming caller.
-     * @return The exit fee in basis points: zero for a stETH-exempt caller redeeming to stETH.
+     * @return The exit fee in basis points: the caller's custom fee when it has one and redeems to stETH.
      */
     function _exitFeeBpsFor(address token, address account) internal view returns (uint256) {
-        if (token == address(lido) && stEthFeeExempt[account]) return 0;
+        if (token == address(lido) && hasCustomStEthFee[account]) return customStEthFeeInBps[account];
         return tokenToRedemptionInfo[token].exitFeeInBps;
+    }
+
+    /**
+     * @notice Sets or clears a caller's custom stETH exit fee, gated by the fee's direction.
+     * @param account The caller to update
+     * @param hasCustomFee Whether `account` pays a custom stETH fee after the update
+     * @param feeInBps The custom stETH exit fee (zero when clearing)
+     */
+    function _updateCustomStEthFee(address account, bool hasCustomFee, uint16 feeInBps) internal {
+        uint256 newFeeInBps = hasCustomFee ? feeInBps : tokenToRedemptionInfo[address(lido)].exitFeeInBps;
+        _onlyLimitChange(newFeeInBps < _exitFeeBpsFor(address(lido), account));
+        if (account == address(0)) revert InvalidRecipient();
+        if (feeInBps > maxExitFeeInBps) revert ExceedsMaxExitFee();
+        hasCustomStEthFee[account] = hasCustomFee;
+        customStEthFeeInBps[account] = feeInBps;
+        emit CustomStEthFeeUpdated(account, hasCustomFee, feeInBps);
     }
 
     /**

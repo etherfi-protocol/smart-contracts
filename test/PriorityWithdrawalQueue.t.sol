@@ -2069,7 +2069,7 @@ contract PriorityWithdrawalQueueTest is TestSetup {
         liquidityPoolInstance.deposit{value: depositAmount}();
         nftEethAmount = uint96(eETHInstance.balanceOf(nftUser));
         eETHInstance.approve(address(liquidityPoolInstance), nftEethAmount);
-        nftRequestId = liquidityPoolInstance.requestWithdraw(nftUser, nftEethAmount)[0];
+        nftRequestId = liquidityPoolInstance.requestWithdraw(nftUser, nftEethAmount);
         vm.stopPrank();
 
         _finalizeWithdrawalRequest(nftRequestId);

@@ -76,7 +76,7 @@ contract WithdrawRequestNFTTest is TestSetup {
         eETHInstance.approve(address(liquidityPoolInstance), amountOfEEth);
 
         vm.prank(bob);
-        uint256 requestId = liquidityPoolInstance.requestWithdraw(bob, amountOfEEth)[0];
+        uint256 requestId = liquidityPoolInstance.requestWithdraw(bob, amountOfEEth);
 
         bool earlyRequestIsFinalized = withdrawRequestNFTInstance.isFinalized(requestId);
         assertFalse(earlyRequestIsFinalized, "Request should not be Finalized");
@@ -103,7 +103,7 @@ contract WithdrawRequestNFTTest is TestSetup {
         eETHInstance.approve(address(liquidityPoolInstance), amountOfEEth);
 
         vm.prank(bob);
-        uint256 requestId = liquidityPoolInstance.requestWithdraw(bob, amountOfEEth)[0];
+        uint256 requestId = liquidityPoolInstance.requestWithdraw(bob, amountOfEEth);
 
         bool requestIsFinalized = withdrawRequestNFTInstance.isFinalized(requestId);
         assertFalse(requestIsFinalized, "Request should not be finalized");
@@ -127,7 +127,7 @@ contract WithdrawRequestNFTTest is TestSetup {
         eETHInstance.approve(address(liquidityPoolInstance), amountOfEEth);
 
         vm.prank(bob);
-        uint256 requestId = liquidityPoolInstance.requestWithdraw(bob, amountOfEEth)[0];
+        uint256 requestId = liquidityPoolInstance.requestWithdraw(bob, amountOfEEth);
 
         bool requestIsFinalized = withdrawRequestNFTInstance.isFinalized(requestId);
         assertFalse(requestIsFinalized, "Request should not be finalized");
@@ -152,7 +152,7 @@ contract WithdrawRequestNFTTest is TestSetup {
         eETHInstance.approve(address(liquidityPoolInstance), amountOfEEth);
 
         vm.prank(bob);
-        uint256 requestId = liquidityPoolInstance.requestWithdraw(bob, amountOfEEth)[0];
+        uint256 requestId = liquidityPoolInstance.requestWithdraw(bob, amountOfEEth);
 
         _finalizeWithdrawalRequest(requestId);
 
@@ -186,7 +186,7 @@ contract WithdrawRequestNFTTest is TestSetup {
         eETHInstance.approve(address(liquidityPoolInstance), 1 ether);
 
         vm.prank(bob);
-        uint256 requestId = liquidityPoolInstance.requestWithdraw(bob, 1 ether)[0];
+        uint256 requestId = liquidityPoolInstance.requestWithdraw(bob, 1 ether);
 
         assertEq(eETHInstance.balanceOf(bob), 9 ether);
         assertEq(eETHInstance.balanceOf(address(withdrawRequestNFTInstance)), 1 ether, "eETH balance should be 1 ether");
@@ -233,7 +233,7 @@ contract WithdrawRequestNFTTest is TestSetup {
         eETHInstance.approve(address(liquidityPoolInstance), 1 ether);
 
         vm.prank(bob);
-        uint256 requestId = liquidityPoolInstance.requestWithdraw(bob, 1 ether)[0];
+        uint256 requestId = liquidityPoolInstance.requestWithdraw(bob, 1 ether);
 
         vm.prank(address(etherFiAdminInstance));
         liquidityPoolInstance.rebase(-35 ether, 0);
@@ -261,7 +261,7 @@ contract WithdrawRequestNFTTest is TestSetup {
 
         // bob requests withdrawal
         vm.prank(bob);
-        uint256 requestId = liquidityPoolInstance.requestWithdraw(bob, 60 ether)[0];
+        uint256 requestId = liquidityPoolInstance.requestWithdraw(bob, 60 ether);
 
         // Somehow, LP gets some ETH
         // For example, alice deposits 100 ETH :D
@@ -318,7 +318,7 @@ contract WithdrawRequestNFTTest is TestSetup {
         eETHInstance.approve(address(liquidityPoolInstance), amountOfEEth);
 
         vm.prank(bob);
-        requestId = liquidityPoolInstance.requestWithdraw(bob, amountOfEEth)[0];
+        requestId = liquidityPoolInstance.requestWithdraw(bob, amountOfEEth);
 
         vm.prank(bob);
         withdrawRequestNFTInstance.transferFrom(bob, alice, requestId);
@@ -347,7 +347,7 @@ contract WithdrawRequestNFTTest is TestSetup {
         eETHInstance.approve(address(liquidityPoolInstance), amountOfEEth);
 
         vm.prank(bob);
-        requestId = liquidityPoolInstance.requestWithdraw(bob, amountOfEEth)[0];
+        requestId = liquidityPoolInstance.requestWithdraw(bob, amountOfEEth);
 
         vm.prank(bob);
         withdrawRequestNFTInstance.transferFrom(bob, alice, requestId);
@@ -377,7 +377,7 @@ contract WithdrawRequestNFTTest is TestSetup {
         
         // Approve and request withdraw
         eETHInstance.approve(address(liquidityPoolInstance), withdrawAmount);
-        uint256 requestId = liquidityPoolInstance.requestWithdraw(recipient, withdrawAmount)[0];
+        uint256 requestId = liquidityPoolInstance.requestWithdraw(recipient, withdrawAmount);
         vm.stopPrank();
 
         // Verify the request was created correctly
@@ -400,7 +400,7 @@ contract WithdrawRequestNFTTest is TestSetup {
             if (reqAmount > maxAmount) reqAmount = maxAmount;
             vm.startPrank(bob);
             eETHInstance.approve(address(liquidityPoolInstance), reqAmount);
-            uint256 requestId2 = liquidityPoolInstance.requestWithdraw(recipient, reqAmount)[0];
+            uint256 requestId2 = liquidityPoolInstance.requestWithdraw(recipient, reqAmount);
             vm.stopPrank();
             assertEq(requestId2, requestId + 1, "Incorrect next request ID");
         }
@@ -441,7 +441,7 @@ contract WithdrawRequestNFTTest is TestSetup {
 
         // Request withdraw
         eETHInstance.approve(address(liquidityPoolInstance), withdrawAmount);
-        uint256 requestId = liquidityPoolInstance.requestWithdraw(recipient, withdrawAmount)[0];
+        uint256 requestId = liquidityPoolInstance.requestWithdraw(recipient, withdrawAmount);
         vm.stopPrank();
 
         // Get initial request state
@@ -507,7 +507,7 @@ contract WithdrawRequestNFTTest is TestSetup {
         
         // Request withdraw
         eETHInstance.approve(address(liquidityPoolInstance), withdrawAmount);
-        uint256 requestId = liquidityPoolInstance.requestWithdraw(recipient, withdrawAmount)[0];
+        uint256 requestId = liquidityPoolInstance.requestWithdraw(recipient, withdrawAmount);
         vm.stopPrank();
 
         // Verify request is initially valid
@@ -550,7 +550,7 @@ contract WithdrawRequestNFTTest is TestSetup {
         eETHInstance.approve(address(liquidityPoolInstance), 1 ether);
 
         vm.prank(bob);
-        uint256 requestId = liquidityPoolInstance.requestWithdraw(bob, 1 ether)[0];
+        uint256 requestId = liquidityPoolInstance.requestWithdraw(bob, 1 ether);
 
         // Should revert before finalization
         vm.expectRevert(WithdrawRequestNFT.RequestNotFinalized.selector);
@@ -580,17 +580,17 @@ contract WithdrawRequestNFTTest is TestSetup {
 
         // Create multiple withdrawal requests
         vm.prank(bob);
-        uint256 requestId1 = liquidityPoolInstance.requestWithdraw(bob, 1 ether)[0];
+        uint256 requestId1 = liquidityPoolInstance.requestWithdraw(bob, 1 ether);
         
         vm.prank(bob);
         eETHInstance.approve(address(liquidityPoolInstance), 4 ether);
         vm.prank(bob);
-        uint256 requestId2 = liquidityPoolInstance.requestWithdraw(bob, 2 ether)[0];
+        uint256 requestId2 = liquidityPoolInstance.requestWithdraw(bob, 2 ether);
         
         vm.prank(bob);
         eETHInstance.approve(address(liquidityPoolInstance), 2 ether);
         vm.prank(bob);
-        uint256 requestId3 = liquidityPoolInstance.requestWithdraw(bob, 2 ether)[0];
+        uint256 requestId3 = liquidityPoolInstance.requestWithdraw(bob, 2 ether);
 
         // Finalize all requests
         _finalizeWithdrawalRequest(requestId1);
@@ -627,7 +627,7 @@ contract WithdrawRequestNFTTest is TestSetup {
         eETHInstance.approve(address(liquidityPoolInstance), 1 ether);
 
         vm.prank(bob);
-        uint256 requestId = liquidityPoolInstance.requestWithdraw(bob, 1 ether)[0];
+        uint256 requestId = liquidityPoolInstance.requestWithdraw(bob, 1 ether);
 
         assertTrue(withdrawRequestNFTInstance.isValid(requestId), "Request should be valid initially");
 
@@ -657,8 +657,8 @@ contract WithdrawRequestNFTTest is TestSetup {
         startHoax(bob);
         liquidityPoolInstance.deposit{value: 10 ether}();
         eETHInstance.approve(address(liquidityPoolInstance), 5 ether);
-        uint256 reqA = liquidityPoolInstance.requestWithdraw(bob, 1 ether)[0];
-        uint256 reqB = liquidityPoolInstance.requestWithdraw(bob, 2 ether)[0];
+        uint256 reqA = liquidityPoolInstance.requestWithdraw(bob, 1 ether);
+        uint256 reqB = liquidityPoolInstance.requestWithdraw(bob, 2 ether);
         vm.stopPrank();
 
         // Invalidate reqA, then finalize past it via reqB. reqA is now
@@ -694,8 +694,8 @@ contract WithdrawRequestNFTTest is TestSetup {
         startHoax(bob);
         liquidityPoolInstance.deposit{value: 10 ether}();
         eETHInstance.approve(address(liquidityPoolInstance), 5 ether);
-        uint256 reqA = liquidityPoolInstance.requestWithdraw(bob, 1 ether)[0];
-        uint256 reqB = liquidityPoolInstance.requestWithdraw(bob, 2 ether)[0];
+        uint256 reqA = liquidityPoolInstance.requestWithdraw(bob, 1 ether);
+        uint256 reqB = liquidityPoolInstance.requestWithdraw(bob, 2 ether);
         vm.stopPrank();
 
         vm.prank(admin);
@@ -716,7 +716,7 @@ contract WithdrawRequestNFTTest is TestSetup {
         startHoax(bob);
         liquidityPoolInstance.deposit{value: 10 ether}();
         eETHInstance.approve(address(liquidityPoolInstance), 1 ether);
-        uint256 reqId = liquidityPoolInstance.requestWithdraw(bob, 1 ether)[0];
+        uint256 reqId = liquidityPoolInstance.requestWithdraw(bob, 1 ether);
         vm.stopPrank();
 
         vm.prank(admin);
@@ -952,7 +952,7 @@ contract WithdrawRequestNFTTest is TestSetup {
         startHoax(bob);
         liquidityPoolInstance.deposit{value: 10 ether}();
         eETHInstance.approve(address(liquidityPoolInstance), 1 ether);
-        uint256 requestId = liquidityPoolInstance.requestWithdraw(bob, 1 ether)[0];
+        uint256 requestId = liquidityPoolInstance.requestWithdraw(bob, 1 ether);
         vm.stopPrank();
 
         _finalizeWithdrawalRequest(requestId);
@@ -972,7 +972,7 @@ contract WithdrawRequestNFTTest is TestSetup {
         startHoax(bob);
         liquidityPoolInstance.deposit{value: 10 ether}();
         eETHInstance.approve(address(liquidityPoolInstance), 1 ether);
-        uint256 requestId = liquidityPoolInstance.requestWithdraw(bob, 1 ether)[0];
+        uint256 requestId = liquidityPoolInstance.requestWithdraw(bob, 1 ether);
         vm.stopPrank();
 
         _finalizeWithdrawalRequest(requestId);
@@ -1032,7 +1032,7 @@ contract WithdrawRequestNFTTest is TestSetup {
         vm.prank(bob);
         eETHInstance.approve(address(liquidityPoolInstance), 1 ether);
         vm.prank(bob);
-        uint256 reqId = liquidityPoolInstance.requestWithdraw(bob, 1 ether)[0];
+        uint256 reqId = liquidityPoolInstance.requestWithdraw(bob, 1 ether);
 
         vm.prank(address(etherFiAdminInstance));
         liquidityPoolInstance.rebase(-int128(int256(7 ether)), 0);
@@ -1066,7 +1066,7 @@ contract WithdrawRequestNFTTest is TestSetup {
         vm.prank(bob);
         eETHInstance.approve(address(liquidityPoolInstance), 1 ether);
         vm.prank(bob);
-        uint256 requestId = liquidityPoolInstance.requestWithdraw(bob, 1 ether)[0];
+        uint256 requestId = liquidityPoolInstance.requestWithdraw(bob, 1 ether);
 
         _finalizeWithdrawalRequest(requestId);
 
@@ -1086,7 +1086,7 @@ contract WithdrawRequestNFTTest is TestSetup {
         vm.prank(bob);
         eETHInstance.approve(address(liquidityPoolInstance), 1 ether);
         vm.prank(bob);
-        uint256 requestId = liquidityPoolInstance.requestWithdraw(bob, 1 ether)[0];
+        uint256 requestId = liquidityPoolInstance.requestWithdraw(bob, 1 ether);
 
         vm.prank(admin);
         withdrawRequestNFTInstance.invalidateRequest(requestId);
@@ -1111,7 +1111,7 @@ contract WithdrawRequestNFTTest is TestSetup {
         eETHInstance.approve(address(liquidityPoolInstance), 1 ether);
 
         vm.prank(bob);
-        uint256 requestId = liquidityPoolInstance.requestWithdraw(bob, 1 ether)[0];
+        uint256 requestId = liquidityPoolInstance.requestWithdraw(bob, 1 ether);
 
         // Cannot seize valid request
         vm.prank(roleRegistryInstance.owner());
@@ -1144,7 +1144,7 @@ contract WithdrawRequestNFTTest is TestSetup {
         eETHInstance.approve(address(liquidityPoolInstance), 1 ether);
 
         vm.prank(bob);
-        uint256 requestId = liquidityPoolInstance.requestWithdraw(bob, 1 ether)[0];
+        uint256 requestId = liquidityPoolInstance.requestWithdraw(bob, 1 ether);
 
         // finalizeRequests is now restricted to etherFiAdmin contract only.
         address etherFiAdminAddr = address(etherFiAdminInstance);
@@ -1178,7 +1178,7 @@ contract WithdrawRequestNFTTest is TestSetup {
         eETHInstance.approve(address(liquidityPoolInstance), 1 ether);
 
         vm.prank(bob);
-        uint256 requestId = liquidityPoolInstance.requestWithdraw(bob, 1 ether)[0];
+        uint256 requestId = liquidityPoolInstance.requestWithdraw(bob, 1 ether);
 
         // Invalidate request
         vm.prank(admin);
@@ -1208,7 +1208,7 @@ contract WithdrawRequestNFTTest is TestSetup {
         eETHInstance.approve(address(liquidityPoolInstance), 1 ether);
 
         vm.prank(bob);
-        uint256 requestId = liquidityPoolInstance.requestWithdraw(bob, 1 ether)[0];
+        uint256 requestId = liquidityPoolInstance.requestWithdraw(bob, 1 ether);
 
         // Invalidate BEFORE finalization (the only time admin can do it now).
         vm.prank(admin);
@@ -1244,7 +1244,7 @@ contract WithdrawRequestNFTTest is TestSetup {
         startHoax(owner);
         liquidityPoolInstance.deposit{value: amount}();
         eETHInstance.approve(address(liquidityPoolInstance), amount);
-        requestId = liquidityPoolInstance.requestWithdraw(owner, amount)[0];
+        requestId = liquidityPoolInstance.requestWithdraw(owner, amount);
         vm.stopPrank();
     }
 
@@ -1540,7 +1540,7 @@ contract WithdrawRequestNFTTest is TestSetup {
         vm.startPrank(user);
         liquidityPoolInstance.deposit{value: 10 ether}();
         eETHInstance.approve(address(liquidityPoolInstance), amount);
-        uint256 reqId = liquidityPoolInstance.requestWithdraw(user, amount)[0];
+        uint256 reqId = liquidityPoolInstance.requestWithdraw(user, amount);
         vm.stopPrank();
 
         // Admin finalizes (NFT contract gets ETH at this step under our new flow).
@@ -1567,7 +1567,7 @@ contract WithdrawRequestNFTTest is TestSetup {
         vm.startPrank(user);
         liquidityPoolInstance.deposit{value: 10 ether}();
         eETHInstance.approve(address(liquidityPoolInstance), amount);
-        uint256 reqId = liquidityPoolInstance.requestWithdraw(user, amount)[0];
+        uint256 reqId = liquidityPoolInstance.requestWithdraw(user, amount);
         vm.stopPrank();
 
         vm.prank(address(etherFiAdminInstance));
@@ -1593,7 +1593,7 @@ contract WithdrawRequestNFTTest is TestSetup {
         vm.startPrank(user);
         liquidityPoolInstance.deposit{value: 100 ether}();
         eETHInstance.approve(address(liquidityPoolInstance), amount);
-        uint256 reqId = liquidityPoolInstance.requestWithdraw(user, amount)[0];
+        uint256 reqId = liquidityPoolInstance.requestWithdraw(user, amount);
         vm.stopPrank();
 
         // Admin finalizes (NFT contract gets ETH at this step).
@@ -1632,7 +1632,7 @@ contract WithdrawRequestNFTTest is TestSetup {
         vm.prank(bob);
         eETHInstance.approve(address(liquidityPoolInstance), 1 ether);
         vm.prank(bob);
-        uint256 requestId = liquidityPoolInstance.requestWithdraw(bob, 1 ether)[0];
+        uint256 requestId = liquidityPoolInstance.requestWithdraw(bob, 1 ether);
 
         // Finalize at the post-positive-rebase rate; snapshot captured here.
         _finalizeWithdrawalRequest(requestId);
@@ -1667,7 +1667,7 @@ contract WithdrawRequestNFTTest is TestSetup {
         vm.prank(bob);
         eETHInstance.approve(address(liquidityPoolInstance), 1 ether);
         vm.prank(bob);
-        uint256 requestId = liquidityPoolInstance.requestWithdraw(bob, 1 ether)[0];
+        uint256 requestId = liquidityPoolInstance.requestWithdraw(bob, 1 ether);
 
         _finalizeWithdrawalRequest(requestId);
 
@@ -1692,9 +1692,9 @@ contract WithdrawRequestNFTTest is TestSetup {
         uint256 r2;
         uint256 r3;
         vm.startPrank(bob);
-        r1 = liquidityPoolInstance.requestWithdraw(bob, 1 ether)[0];
-        r2 = liquidityPoolInstance.requestWithdraw(bob, 1 ether)[0];
-        r3 = liquidityPoolInstance.requestWithdraw(bob, 1 ether)[0];
+        r1 = liquidityPoolInstance.requestWithdraw(bob, 1 ether);
+        r2 = liquidityPoolInstance.requestWithdraw(bob, 1 ether);
+        r3 = liquidityPoolInstance.requestWithdraw(bob, 1 ether);
         vm.stopPrank();
 
         // Finalize r1 at rate A
@@ -1726,7 +1726,7 @@ contract WithdrawRequestNFTTest is TestSetup {
         startHoax(bob);
         liquidityPoolInstance.deposit{value: 10 ether}();
         eETHInstance.approve(address(liquidityPoolInstance), 1 ether);
-        uint256 r1 = liquidityPoolInstance.requestWithdraw(bob, 1 ether)[0];
+        uint256 r1 = liquidityPoolInstance.requestWithdraw(bob, 1 ether);
         vm.stopPrank();
 
         _finalizeWithdrawalRequest(r1);
@@ -1776,7 +1776,7 @@ contract WithdrawRequestNFTTest is TestSetup {
 
         vm.startPrank(bob);
         eETHInstance.approve(address(liquidityPoolInstance), 1 ether);
-        uint256 legacyId = liquidityPoolInstance.requestWithdraw(bob, 1 ether)[0];
+        uint256 legacyId = liquidityPoolInstance.requestWithdraw(bob, 1 ether);
         vm.stopPrank();
 
         // Simulate pre-upgrade state: `legacyId` is finalized but no snapshot exists for it.
@@ -1825,7 +1825,7 @@ contract WithdrawRequestNFTTest is TestSetup {
         startHoax(bob);
         liquidityPoolInstance.deposit{value: 10 ether}();
         eETHInstance.approve(address(liquidityPoolInstance), 1 ether);
-        uint256 newId = liquidityPoolInstance.requestWithdraw(bob, 1 ether)[0];
+        uint256 newId = liquidityPoolInstance.requestWithdraw(bob, 1 ether);
         vm.stopPrank();
 
         _finalizeWithdrawalRequest(newId);
@@ -1851,9 +1851,9 @@ contract WithdrawRequestNFTTest is TestSetup {
         startHoax(bob);
         liquidityPoolInstance.deposit{value: 30 ether}();
         eETHInstance.approve(address(liquidityPoolInstance), 30 ether);
-        uint256 r1 = liquidityPoolInstance.requestWithdraw(bob, 1 ether)[0];
-        uint256 r2 = liquidityPoolInstance.requestWithdraw(bob, 1 ether)[0];
-        uint256 r3 = liquidityPoolInstance.requestWithdraw(bob, 1 ether)[0];
+        uint256 r1 = liquidityPoolInstance.requestWithdraw(bob, 1 ether);
+        uint256 r2 = liquidityPoolInstance.requestWithdraw(bob, 1 ether);
+        uint256 r3 = liquidityPoolInstance.requestWithdraw(bob, 1 ether);
         vm.stopPrank();
 
         // Finalize all three in a single call → one snapshot covers r1..r3.
@@ -1885,7 +1885,7 @@ contract WithdrawRequestNFTTest is TestSetup {
         vm.prank(bob);
         eETHInstance.approve(address(liquidityPoolInstance), 1 ether);
         vm.prank(bob);
-        uint256 requestId = liquidityPoolInstance.requestWithdraw(bob, 1 ether)[0];
+        uint256 requestId = liquidityPoolInstance.requestWithdraw(bob, 1 ether);
 
         // 2. admin finalizes
         _finalizeWithdrawalRequest(requestId);
@@ -1984,7 +1984,7 @@ contract WithdrawRequestNFTTest is TestSetup {
 
         vm.startPrank(bob);
         eETHInstance.approve(address(liquidityPoolInstance), 1 ether);
-        uint256 legacyId = liquidityPoolInstance.requestWithdraw(bob, 1 ether)[0];
+        uint256 legacyId = liquidityPoolInstance.requestWithdraw(bob, 1 ether);
         vm.stopPrank();
 
         vm.startPrank(roleRegistryInstance.owner());

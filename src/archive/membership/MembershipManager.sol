@@ -116,7 +116,7 @@ contract MembershipManager is Initializable, OwnableUpgradeable, DeprecatedOZPau
     error AddressZero();
     error SendFail();
 
-    event NftForceExited(address indexed _owner, uint256 indexed _tokenId, uint256 _amountOfEEth, uint256 _feeAmount);
+    event NftClawedBack(address indexed _owner, uint256 indexed _tokenId, address indexed _recipient, uint256 _amountOfEEth, uint256 _feeAmount);
     event RemainingFundsSwept(address indexed _recipient, uint256 _eEthAmount, uint256 _ethAmount);
 
     /// @notice Vault shares a tier may still hold once every membership NFT has exited.
@@ -125,16 +125,30 @@ contract MembershipManager is Initializable, OwnableUpgradeable, DeprecatedOZPau
     ///      per tier, and the smallest live NFT holds about 4.7e16 vault shares (read 21 Dec 2026).
     uint256 public constant MAX_ORPHAN_VAULT_SHARES = 1e12;
 
-    /// @notice Force-exits membership NFTs during the membership wind-down.
-    /// @dev Burns each NFT from its owner and transfers the eETH backing it, minus the burn fee, to that owner.
-    ///      The fee stays in this contract as eETH and leaves through {sweepRemainingFunds}.
+    /// @notice Burns the caller's membership NFTs and sends the caller the eETH backing them, minus the burn fee.
+    /// @dev The fee stays in this contract as eETH and leaves through {sweepRemainingFunds}.
     ///      The fee is capped at the NFT's value so every NFT can exit.
-    /// @param _tokenIds The IDs of the membership NFTs to exit.
+    /// @param _tokenIds The IDs of the membership NFTs to exit. The caller must own each one.
+    function unwrapForEEthAndBurn(uint256[] calldata _tokenIds) external whenNotPaused nonBlacklisted {
+        for (uint256 i = 0; i < _tokenIds.length; i++) {
+            (uint256 amount, uint256 feeAmount, uint40 loyaltyPoints) = _burnAndRelease(_tokenIds[i], msg.sender, msg.sender);
+            emit NftUnwrappedForEEth(msg.sender, _tokenIds[i], amount, loyaltyPoints, feeAmount);
+        }
+    }
+
+    /// @notice Burns membership NFTs whose owners lost access to them and sends the eETH backing them, minus the burn
+    ///         fee, to `_recipient`.
+    /// @dev Applies the same fee and tier accounting as {unwrapForEEthAndBurn}. Runs while the contract is paused and
+    ///      whatever the owners' blacklist status, so the upgrade timelock can recover any NFT.
+    /// @param _tokenIds The IDs of the membership NFTs to claw back.
     /// @param _owners The current owner of each NFT, in the same order as `_tokenIds`.
-    function forceExit(uint256[] calldata _tokenIds, address[] calldata _owners) external onlyOperatingMultisig {
+    /// @param _recipient The address that receives the eETH.
+    function clawback(uint256[] calldata _tokenIds, address[] calldata _owners, address _recipient) external onlyUpgradeTimelock {
+        if (_recipient == address(0)) revert AddressZero();
         if (_tokenIds.length != _owners.length) revert LengthMismatch();
         for (uint256 i = 0; i < _tokenIds.length; i++) {
-            _forceExit(_tokenIds[i], _owners[i]);
+            (uint256 amount, uint256 feeAmount,) = _burnAndRelease(_tokenIds[i], _owners[i], _recipient);
+            emit NftClawedBack(_owners[i], _tokenIds[i], _recipient, amount, feeAmount);
         }
     }
 
@@ -166,22 +180,27 @@ contract MembershipManager is Initializable, OwnableUpgradeable, DeprecatedOZPau
     //--------------------------------------------------------------------------------------
     //-------------------------------  INTERNAL FUNCTIONS   --------------------------------
     //--------------------------------------------------------------------------------------
-    function _forceExit(uint256 _tokenId, address _owner) internal {
+    /// @dev Burns `_tokenId` from `_owner`, removes its share of the tier vault and sends its eETH, minus the burn fee,
+    ///      to `_recipient`. Returns the eETH sent, the fee kept in this contract and the NFT's loyalty points.
+    function _burnAndRelease(uint256 _tokenId, address _owner, address _recipient)
+        internal
+        returns (uint256 amount, uint256 feeAmount, uint40 loyaltyPoints)
+    {
         if (membershipNFT.balanceOfUser(_owner, _tokenId) != 1) revert OnlyTokenOwner();
         TokenData memory token = tokenData[_tokenId];
         if (token.version != 1) revert WrongVersion();
+        loyaltyPoints = membershipNFT.loyaltyPointsOf(_tokenId);
 
         uint256 eEthShare = eEthShareForVaultShare(token.tier, token.vaultShare);
         uint256 ethAmount = liquidityPool.amountForShare(eEthShare);
-        uint256 feeAmount = hasMetBurnFeeWaiverPeriod(_tokenId) ? 0 : _min(uint256(burnFee) * FEE_UNIT, ethAmount);
+        feeAmount = hasMetBurnFeeWaiverPeriod(_tokenId) ? 0 : _min(uint256(burnFee) * FEE_UNIT, ethAmount);
+        amount = ethAmount - feeAmount;
 
         _decrementTierVaultV1(token.tier, eEthShare, token.vaultShare);
         delete tokenData[_tokenId];
         membershipNFT.burn(_owner, _tokenId, 1);
 
-        if (ethAmount > feeAmount) IERC20(address(eETH)).safeTransfer(_owner, ethAmount - feeAmount);
-
-        emit NftForceExited(_owner, _tokenId, ethAmount - feeAmount, feeAmount);
+        if (amount > 0) IERC20(address(eETH)).safeTransfer(_recipient, amount);
     }
 
     // V1
@@ -269,6 +288,15 @@ contract MembershipManager is Initializable, OwnableUpgradeable, DeprecatedOZPau
 
     function getImplementation() external view returns (address) {
         return _getImplementation();
+    }
+
+    //--------------------------------------------------------------------------------------
+    //-------------------------------------  MODIFIERS  ------------------------------------
+    //--------------------------------------------------------------------------------------
+
+    modifier nonBlacklisted() {
+        blacklister.nonBlacklisted(msg.sender);
+        _;
     }
 
 }

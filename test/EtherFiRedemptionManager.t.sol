@@ -2312,10 +2312,10 @@ contract EtherFiRedemptionManagerTest is TestSetup {
     }
 
     // ---------------------------------------------------------------------
-    // SEC-1441: stETH exit-fee exemption
+    // SEC-1647: per-caller custom stETH exit fee
     // ---------------------------------------------------------------------
 
-    event StEthFeeExemptionUpdated(address indexed account, bool exempt);
+    event CustomStEthFeeUpdated(address indexed account, bool hasCustomFee, uint16 feeInBps);
 
     function _grantOperatingTimelock(address who) internal {
         address rrOwner = roleRegistryInstance.owner();
@@ -2324,70 +2324,204 @@ contract EtherFiRedemptionManagerTest is TestSetup {
         roleRegistryInstance.grantRole(role, who);
     }
 
-    function _exemptForStEth(address account) internal {
-        address timelock = makeAddr("feeExemptTimelock");
-        _grantOperatingTimelock(timelock);
-        vm.prank(timelock);
-        etherFiRedemptionManagerInstance.setStEthFeeExempt(account, true);
-    }
-
-    function test_setStEthFeeExempt_addRequiresOperatingTimelock() public {
-        address timelock = makeAddr("feeExemptTimelock");
-        address multisig = makeAddr("feeExemptMultisig");
+    /// @dev Single-role callers, so each gating test proves which role a direction needs.
+    function _customFeeAdmins() internal returns (address timelock, address multisig) {
+        timelock = makeAddr("customFeeTimelock");
+        multisig = makeAddr("customFeeMultisig");
         _grantOperatingTimelock(timelock);
         _grantOperatingMultisig(multisig);
+    }
+
+    /// @dev Sets `account`'s custom stETH fee through a caller holding both roles, so either direction passes.
+    function _setCustomStEthFee(address account, uint16 feeInBps) internal {
+        address admin = makeAddr("customFeeAdmin");
+        _grantOperatingTimelock(admin);
+        _grantOperatingMultisig(admin);
+        vm.prank(admin);
+        etherFiRedemptionManagerInstance.setCustomStEthFee(account, feeInBps);
+    }
+
+    /// @dev Non-fork: sets the default stETH exit fee and returns the stETH token address.
+    function _setDefaultStEthFee(uint16 feeInBps) internal returns (address lidoToken) {
+        lidoToken = address(etherFiRestakerInstance.lido());
+        vm.prank(owner);
+        etherFiRedemptionManagerInstance.setExitFeeBasisPoints(feeInBps, lidoToken);
+    }
+
+    function test_setCustomStEthFee_lowerRequiresOperatingTimelock() public {
+        _setDefaultStEthFee(30);
+        (address timelock, address multisig) = _customFeeAdmins();
 
         vm.prank(multisig);
         vm.expectRevert(RoleRegistry.OnlyOperatingTimelock.selector);
-        etherFiRedemptionManagerInstance.setStEthFeeExempt(user, true);
+        etherFiRedemptionManagerInstance.setCustomStEthFee(user, 10);
 
         vm.expectEmit(true, false, false, true);
-        emit StEthFeeExemptionUpdated(user, true);
+        emit CustomStEthFeeUpdated(user, true, 10);
         vm.prank(timelock);
-        etherFiRedemptionManagerInstance.setStEthFeeExempt(user, true);
-        assertTrue(etherFiRedemptionManagerInstance.stEthFeeExempt(user));
+        etherFiRedemptionManagerInstance.setCustomStEthFee(user, 10);
+        assertTrue(etherFiRedemptionManagerInstance.hasCustomStEthFee(user));
+        assertEq(etherFiRedemptionManagerInstance.customStEthFeeInBps(user), 10);
     }
 
-    function test_setStEthFeeExempt_removeRequiresOperatingMultisig() public {
-        address timelock = makeAddr("feeExemptTimelock");
-        address multisig = makeAddr("feeExemptMultisig");
-        _grantOperatingTimelock(timelock);
-        _grantOperatingMultisig(multisig);
-
-        vm.prank(timelock);
-        etherFiRedemptionManagerInstance.setStEthFeeExempt(user, true);
+    function test_setCustomStEthFee_raiseRequiresOperatingMultisig() public {
+        _setDefaultStEthFee(30);
+        (address timelock, address multisig) = _customFeeAdmins();
 
         vm.prank(timelock);
         vm.expectRevert(RoleRegistry.OnlyOperatingMultisig.selector);
-        etherFiRedemptionManagerInstance.setStEthFeeExempt(user, false);
+        etherFiRedemptionManagerInstance.setCustomStEthFee(user, 50);
 
         vm.expectEmit(true, false, false, true);
-        emit StEthFeeExemptionUpdated(user, false);
+        emit CustomStEthFeeUpdated(user, true, 50);
         vm.prank(multisig);
-        etherFiRedemptionManagerInstance.setStEthFeeExempt(user, false);
-        assertFalse(etherFiRedemptionManagerInstance.stEthFeeExempt(user));
+        etherFiRedemptionManagerInstance.setCustomStEthFee(user, 50);
+        assertTrue(etherFiRedemptionManagerInstance.hasCustomStEthFee(user));
+        assertEq(etherFiRedemptionManagerInstance.customStEthFeeInBps(user), 50);
     }
 
-    function test_setStEthFeeExempt_revertsOnZeroAddress() public {
-        address timelock = makeAddr("feeExemptTimelock");
-        _grantOperatingTimelock(timelock);
+    function test_setCustomStEthFee_equalRequiresOperatingMultisig() public {
+        _setDefaultStEthFee(30);
+        (address timelock, address multisig) = _customFeeAdmins();
+
+        vm.prank(timelock);
+        vm.expectRevert(RoleRegistry.OnlyOperatingMultisig.selector);
+        etherFiRedemptionManagerInstance.setCustomStEthFee(user, 30);
+
+        vm.prank(multisig);
+        etherFiRedemptionManagerInstance.setCustomStEthFee(user, 30);
+        assertTrue(etherFiRedemptionManagerInstance.hasCustomStEthFee(user));
+        assertEq(etherFiRedemptionManagerInstance.customStEthFeeInBps(user), 30);
+    }
+
+    /// @dev The gate compares against the caller's current custom fee, not the default: 50 -> 40 lowers
+    ///      the fee even though 40 is above the default of 30.
+    function test_setCustomStEthFee_lowerFromExistingCustomRequiresOperatingTimelock() public {
+        _setDefaultStEthFee(30);
+        (address timelock, address multisig) = _customFeeAdmins();
+        vm.prank(multisig);
+        etherFiRedemptionManagerInstance.setCustomStEthFee(user, 50);
+
+        vm.prank(multisig);
+        vm.expectRevert(RoleRegistry.OnlyOperatingTimelock.selector);
+        etherFiRedemptionManagerInstance.setCustomStEthFee(user, 40);
+
+        vm.prank(timelock);
+        etherFiRedemptionManagerInstance.setCustomStEthFee(user, 40);
+        assertEq(etherFiRedemptionManagerInstance.customStEthFeeInBps(user), 40);
+    }
+
+    function test_removeCustomStEthFee_aboveDefaultRequiresOperatingTimelock() public {
+        _setDefaultStEthFee(30);
+        (address timelock, address multisig) = _customFeeAdmins();
+        _setCustomStEthFee(user, 50);
+
+        vm.prank(multisig);
+        vm.expectRevert(RoleRegistry.OnlyOperatingTimelock.selector);
+        etherFiRedemptionManagerInstance.removeCustomStEthFee(user);
+
+        vm.expectEmit(true, false, false, true);
+        emit CustomStEthFeeUpdated(user, false, 0);
+        vm.prank(timelock);
+        etherFiRedemptionManagerInstance.removeCustomStEthFee(user);
+        assertFalse(etherFiRedemptionManagerInstance.hasCustomStEthFee(user));
+        assertEq(etherFiRedemptionManagerInstance.customStEthFeeInBps(user), 0);
+    }
+
+    function test_removeCustomStEthFee_atOrBelowDefaultRequiresOperatingMultisig() public {
+        _setDefaultStEthFee(30);
+        (address timelock, address multisig) = _customFeeAdmins();
+        _setCustomStEthFee(user, 10);
+
+        vm.prank(timelock);
+        vm.expectRevert(RoleRegistry.OnlyOperatingMultisig.selector);
+        etherFiRedemptionManagerInstance.removeCustomStEthFee(user);
+
+        vm.expectEmit(true, false, false, true);
+        emit CustomStEthFeeUpdated(user, false, 0);
+        vm.prank(multisig);
+        etherFiRedemptionManagerInstance.removeCustomStEthFee(user);
+        assertFalse(etherFiRedemptionManagerInstance.hasCustomStEthFee(user));
+        assertEq(etherFiRedemptionManagerInstance.customStEthFeeInBps(user), 0);
+
+        // A custom fee equal to the default also removes through the multisig.
+        _setCustomStEthFee(user, 30);
+        vm.prank(multisig);
+        etherFiRedemptionManagerInstance.removeCustomStEthFee(user);
+        assertFalse(etherFiRedemptionManagerInstance.hasCustomStEthFee(user));
+    }
+
+    function test_setCustomStEthFee_revertsOnZeroAddress() public {
+        _setDefaultStEthFee(30);
+        (address timelock, address multisig) = _customFeeAdmins();
+
+        vm.prank(multisig);
+        vm.expectRevert(EtherFiRedemptionManager.InvalidRecipient.selector);
+        etherFiRedemptionManagerInstance.setCustomStEthFee(address(0), 30);
 
         vm.prank(timelock);
         vm.expectRevert(EtherFiRedemptionManager.InvalidRecipient.selector);
-        etherFiRedemptionManagerInstance.setStEthFeeExempt(address(0), true);
+        etherFiRedemptionManagerInstance.setCustomStEthFee(address(0), 0);
+
+        vm.prank(multisig);
+        vm.expectRevert(EtherFiRedemptionManager.InvalidRecipient.selector);
+        etherFiRedemptionManagerInstance.removeCustomStEthFee(address(0));
     }
 
-    function test_previewRedeemFor_exemptOnlyForStEth() public {
-        address lidoToken = address(etherFiRestakerInstance.lido());
-        vm.startPrank(owner);
-        etherFiRedemptionManagerInstance.setExitFeeBasisPoints(30, lidoToken);
+    function test_setCustomStEthFee_revertsAboveMaxExitFee() public {
+        _setDefaultStEthFee(30);
+        (, address multisig) = _customFeeAdmins();
+        uint16 maxFee = uint16(etherFiRedemptionManagerInstance.maxExitFeeInBps());
+
+        vm.prank(multisig);
+        vm.expectRevert(EtherFiRedemptionManager.ExceedsMaxExitFee.selector);
+        etherFiRedemptionManagerInstance.setCustomStEthFee(user, maxFee + 1);
+
+        vm.prank(multisig);
+        etherFiRedemptionManagerInstance.setCustomStEthFee(user, maxFee);
+        assertEq(etherFiRedemptionManagerInstance.customStEthFeeInBps(user), maxFee);
+    }
+
+    /// @dev Over any default fee, current fee (custom or not) and new fee (set or remove), lowering the
+    ///      caller's effective stETH fee needs the timelock and anything else needs the multisig.
+    function testFuzz_customStEthFee_gate(uint16 defaultFee, bool hasCurrent, uint16 currentFee, bool remove, uint16 newFee, bool asTimelock) public {
+        uint256 maxFee = etherFiRedemptionManagerInstance.maxExitFeeInBps();
+        defaultFee = uint16(bound(defaultFee, 0, maxFee));
+        currentFee = uint16(bound(currentFee, 0, maxFee));
+        newFee = uint16(bound(newFee, 0, maxFee));
+
+        _setDefaultStEthFee(defaultFee);
+        if (hasCurrent) _setCustomStEthFee(user, currentFee);
+        (address timelock, address multisig) = _customFeeAdmins();
+
+        uint16 effectiveBefore = hasCurrent ? currentFee : defaultFee;
+        uint16 effectiveAfter = remove ? defaultFee : newFee;
+        bool loosens = effectiveAfter < effectiveBefore;
+
+        if (loosens && !asTimelock) vm.expectRevert(RoleRegistry.OnlyOperatingTimelock.selector);
+        if (!loosens && asTimelock) vm.expectRevert(RoleRegistry.OnlyOperatingMultisig.selector);
+        vm.prank(asTimelock ? timelock : multisig);
+        if (remove) etherFiRedemptionManagerInstance.removeCustomStEthFee(user);
+        else etherFiRedemptionManagerInstance.setCustomStEthFee(user, newFee);
+
+        if (loosens == asTimelock) {
+            assertEq(etherFiRedemptionManagerInstance.hasCustomStEthFee(user), !remove);
+            assertEq(etherFiRedemptionManagerInstance.customStEthFeeInBps(user), remove ? 0 : newFee);
+        } else {
+            assertEq(etherFiRedemptionManagerInstance.hasCustomStEthFee(user), hasCurrent);
+            assertEq(etherFiRedemptionManagerInstance.customStEthFeeInBps(user), hasCurrent ? currentFee : 0);
+        }
+    }
+
+    function test_previewRedeemFor_customFeeOnlyForStEth() public {
+        address lidoToken = _setDefaultStEthFee(30);
+        vm.prank(owner);
         etherFiRedemptionManagerInstance.setExitFeeBasisPoints(30, ETH_ADDRESS);
-        vm.stopPrank();
-        _exemptForStEth(user);
+        _setCustomStEthFee(user, 10);
 
         uint256 shares = 1 ether;
         uint256 full = liquidityPoolInstance.amountForShare(shares);
-        assertEq(etherFiRedemptionManagerInstance.previewRedeemFor(user, shares, lidoToken), full);
+        assertEq(etherFiRedemptionManagerInstance.previewRedeemFor(user, shares, lidoToken), full - Math.mulDiv(full, 10, 10_000, Math.Rounding.Up));
         assertEq(
             etherFiRedemptionManagerInstance.previewRedeemFor(user, shares, ETH_ADDRESS),
             etherFiRedemptionManagerInstance.previewRedeem(shares, ETH_ADDRESS)
@@ -2396,9 +2530,23 @@ contract EtherFiRedemptionManagerTest is TestSetup {
             etherFiRedemptionManagerInstance.previewRedeemFor(chad, shares, lidoToken),
             etherFiRedemptionManagerInstance.previewRedeem(shares, lidoToken)
         );
+
+        // A zero custom fee waives the stETH fee entirely.
+        _setCustomStEthFee(user, 0);
+        assertEq(etherFiRedemptionManagerInstance.previewRedeemFor(user, shares, lidoToken), full);
+
+        // Removing the custom fee returns the caller to the default.
+        _setCustomStEthFee(user, 50);
+        address admin = makeAddr("customFeeAdmin");
+        vm.prank(admin);
+        etherFiRedemptionManagerInstance.removeCustomStEthFee(user);
+        assertEq(
+            etherFiRedemptionManagerInstance.previewRedeemFor(user, shares, lidoToken),
+            etherFiRedemptionManagerInstance.previewRedeem(shares, lidoToken)
+        );
     }
 
-    function test_redeemEEth_exemptCallerStillPaysFeeForEth() public {
+    function test_redeemEEth_customFeeCallerStillPaysDefaultForEth() public {
         vm.startPrank(owner);
         etherFiRedemptionManagerInstance.setExitFeeBasisPoints(30, ETH_ADDRESS);
         etherFiRedemptionManagerInstance.setExitFeeSplitToTreasuryInBps(5_000, ETH_ADDRESS);
@@ -2406,7 +2554,7 @@ contract EtherFiRedemptionManagerTest is TestSetup {
         etherFiRedemptionManagerInstance.setCapacity(5 ether, ETH_ADDRESS);
         etherFiRedemptionManagerInstance.setRefillRatePerSecond(5 ether, ETH_ADDRESS);
         vm.stopPrank();
-        _exemptForStEth(user);
+        _setCustomStEthFee(user, 0);
         vm.warp(block.timestamp + 1);
 
         vm.deal(user, 10 ether);
@@ -2424,11 +2572,11 @@ contract EtherFiRedemptionManagerTest is TestSetup {
         assertApproxEqRel(eETHInstance.balanceOf(address(treasuryInstance)) - treasuryBefore, totalFee / 2, 0.001e18);
     }
 
-    function test_redeemEEth_exemptCallerPaysNoFeeForStEth() public {
+    function test_redeemEEth_zeroCustomFeeCallerPaysNoFeeForStEth() public {
         address lidoToken = _setupStEthRedemption();
         vm.prank(op_admin);
         etherFiRedemptionManagerInstance.setExitFeeBasisPoints(30, lidoToken);
-        _exemptForStEth(user);
+        _setCustomStEthFee(user, 0);
 
         uint256 shares = liquidityPoolInstance.sharesForAmount(1 ether);
         uint256 stEthBefore = stEth.balanceOf(user);
@@ -2444,13 +2592,14 @@ contract EtherFiRedemptionManagerTest is TestSetup {
     }
 
     /// @dev ETH output (non-fork): previewRedeemFor(caller, sharesForAmount(amount), ETH) matches the ETH the
-    ///      caller receives from redeemEEth, for exempt and non-exempt callers alike (the stETH exemption
-    ///      never applies to ETH), at a rate != 1. The two paths round differently (redeem floors the
-    ///      post-fee shares, preview rounds the fee up on the ETH amount), so they may differ by a few wei;
-    ///      an exact-match run found the received amount 1 wei below the preview. Tolerance: 2 wei.
-    function testFuzz_previewRedeemFor_matchesRedeem(uint256 amount, uint16 exitFeeBps, uint256 rebase, bool exempt) public {
+    ///      caller receives from redeemEEth, with or without a custom stETH fee (it never applies to ETH),
+    ///      at a rate != 1. The two paths round differently (redeem floors the post-fee shares, preview
+    ///      rounds the fee up on the ETH amount), so they may differ by a few wei; an exact-match run
+    ///      found the received amount 1 wei below the preview. Tolerance: 2 wei.
+    function testFuzz_previewRedeemFor_matchesRedeem(uint256 amount, uint16 exitFeeBps, uint256 rebase, bool hasCustomFee, uint16 customFeeBps) public {
         amount = bound(amount, 0.01 ether, 50 ether);
         exitFeeBps = uint16(bound(uint256(exitFeeBps), 0, etherFiRedemptionManagerInstance.maxExitFeeInBps()));
+        customFeeBps = uint16(bound(uint256(customFeeBps), 0, etherFiRedemptionManagerInstance.maxExitFeeInBps()));
 
         vm.startPrank(owner);
         etherFiRedemptionManagerInstance.setExitFeeBasisPoints(exitFeeBps, ETH_ADDRESS);
@@ -2459,7 +2608,7 @@ contract EtherFiRedemptionManagerTest is TestSetup {
         etherFiRedemptionManagerInstance.setCapacity(100 ether, ETH_ADDRESS);
         etherFiRedemptionManagerInstance.setRefillRatePerSecond(100 ether, ETH_ADDRESS);
         vm.stopPrank();
-        if (exempt) _exemptForStEth(user);
+        if (hasCustomFee) _setCustomStEthFee(user, customFeeBps);
         vm.warp(block.timestamp + 1);
 
         vm.deal(user, 200 ether);
@@ -2469,7 +2618,7 @@ contract EtherFiRedemptionManagerTest is TestSetup {
 
         uint256 shares = liquidityPoolInstance.sharesForAmount(amount);
         uint256 preview = etherFiRedemptionManagerInstance.previewRedeemFor(user, shares, ETH_ADDRESS);
-        assertEq(preview, etherFiRedemptionManagerInstance.previewRedeem(shares, ETH_ADDRESS), "exemption never applies to ETH");
+        assertEq(preview, etherFiRedemptionManagerInstance.previewRedeem(shares, ETH_ADDRESS), "custom stETH fee never applies to ETH");
 
         vm.startPrank(user);
         eETHInstance.approve(address(etherFiRedemptionManagerInstance), amount);
@@ -2480,13 +2629,14 @@ contract EtherFiRedemptionManagerTest is TestSetup {
         assertApproxEqAbs(user.balance - ethBefore, preview, 2, "preview == ETH received (rounding only)");
     }
 
-    /// @dev Fork: an exempt caller redeeming weETH for stETH pays no exit fee; previewRedeemFor shows the
-    ///      fee-free amount and the treasury receives nothing.
-    function test_redeemWeEth_exemptCallerPaysNoFeeForStEth() public {
+    /// @dev Fork: a caller with a custom stETH fee redeeming weETH for stETH pays exactly that fee;
+    ///      previewRedeemFor shows the post-fee amount and the treasury split is unchanged.
+    function test_redeemWeEth_customFeeCallerPaysCustomFeeForStEth() public {
         address lidoToken = _setupStEthRedemption();
         vm.prank(op_admin);
         etherFiRedemptionManagerInstance.setExitFeeBasisPoints(30, lidoToken);
-        _exemptForStEth(user);
+        _setCustomStEthFee(user, 10);
+        (, uint16 splitToTreasury, , ) = etherFiRedemptionManagerInstance.tokenToRedemptionInfo(lidoToken);
 
         vm.startPrank(user);
         eETHInstance.approve(address(weEthInstance), 1 ether);
@@ -2496,39 +2646,42 @@ contract EtherFiRedemptionManagerTest is TestSetup {
 
         uint256 eEthAmount = weEthInstance.getEETHByWeETH(weEthAmount);
         uint256 shares = liquidityPoolInstance.sharesForAmount(eEthAmount);
+        uint256 full = liquidityPoolInstance.amountForShare(shares);
+        uint256 totalFee = Math.mulDiv(full, 10, 10_000, Math.Rounding.Up);
         uint256 preview = etherFiRedemptionManagerInstance.previewRedeemFor(user, shares, lidoToken);
-        assertEq(preview, liquidityPoolInstance.amountForShare(shares), "preview is fee-free for the exempt caller");
-        assertLt(etherFiRedemptionManagerInstance.previewRedeem(shares, lidoToken), preview, "a non-exempt caller would pay");
+        assertEq(preview, full - totalFee, "preview charges the 10 bps custom fee");
+        assertLt(etherFiRedemptionManagerInstance.previewRedeem(shares, lidoToken), preview, "a default-fee caller pays more");
 
         address treasury = address(etherFiRedemptionManagerInstance.treasury());
-        uint256 treasuryBefore = eETHInstance.balanceOf(treasury);
+        uint256 treasurySharesBefore = eETHInstance.shares(treasury);
         uint256 stEthBefore = stEth.balanceOf(user);
-        uint256 totalSharesBefore = eETHInstance.totalShares();
+        uint256 expectedTreasuryShares = Math.mulDiv(liquidityPoolInstance.sharesForAmount(totalFee), splitToTreasury, 10_000);
 
         vm.prank(user);
         etherFiRedemptionManagerInstance.redeemWeEth(weEthAmount, user, lidoToken);
 
         // stETH transfers round down by 1-2 wei
-        assertApproxEqAbs(stEth.balanceOf(user) - stEthBefore, preview, 5, "stETH received == fee-free preview");
-        assertEq(eETHInstance.balanceOf(treasury), treasuryBefore, "no treasury fee");
-        assertApproxEqAbs(totalSharesBefore - eETHInstance.totalShares(), shares, 1, "only the redeemed shares burn");
+        assertApproxEqAbs(stEth.balanceOf(user) - stEthBefore, preview, 5, "stETH received == custom-fee preview");
+        // Compare shares, not balances: burning the stakers' fee share lifts the rate on the
+        // treasury's existing eETH. Allow share-rounding drift.
+        assertApproxEqAbs(eETHInstance.shares(treasury) - treasurySharesBefore, expectedTreasuryShares, 1e3, "treasury split of the custom fee");
         assertEq(weEthInstance.balanceOf(user), 0, "weETH pulled");
     }
 
-    function test_redeemEEth_exemptReceiverDoesNotWaiveCallerFee() public {
+    function test_redeemEEth_customFeeReceiverDoesNotAffectCallerFee() public {
         address lidoToken = _setupStEthRedemption();
         vm.prank(op_admin);
         etherFiRedemptionManagerInstance.setExitFeeBasisPoints(30, lidoToken);
-        address exemptReceiver = makeAddr("exemptReceiver");
-        _exemptForStEth(exemptReceiver);
+        address customFeeReceiver = makeAddr("customFeeReceiver");
+        _setCustomStEthFee(customFeeReceiver, 0);
 
         uint256 expected = etherFiRedemptionManagerInstance.previewRedeem(liquidityPoolInstance.sharesForAmount(1 ether), lidoToken);
-        uint256 stEthBefore = stEth.balanceOf(exemptReceiver);
+        uint256 stEthBefore = stEth.balanceOf(customFeeReceiver);
 
         vm.prank(user);
-        etherFiRedemptionManagerInstance.redeemEEth(1 ether, exemptReceiver, lidoToken);
+        etherFiRedemptionManagerInstance.redeemEEth(1 ether, customFeeReceiver, lidoToken);
 
-        uint256 received = stEth.balanceOf(exemptReceiver) - stEthBefore;
+        uint256 received = stEth.balanceOf(customFeeReceiver) - stEthBefore;
         assertApproxEqAbs(received, expected, 1e3);
         assertLt(received, 1 ether - 1e14);
     }

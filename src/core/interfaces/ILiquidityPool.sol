@@ -71,8 +71,10 @@ interface ILiquidityPool {
     function withdraw(address _recipient, uint256 _amount) external returns (uint256);
     function withdraw(uint256 _amount, uint256 _share) external;
     function burnEEthSharesForNonETHWithdrawal(uint256 _amountSharesToBurn, uint256 _withdrawalValueInETH) external;
-    function requestWithdraw(address recipient, uint256 amount) external returns (uint256[] memory);
-    function requestWithdrawWithPermit(address _owner, uint256 _amount, PermitInput calldata _permit) external returns (uint256[] memory);
+    function requestWithdraw(address recipient, uint256 amount) external returns (uint256);
+    function requestWithdrawWithPermit(address _owner, uint256 _amount, PermitInput calldata _permit) external returns (uint256);
+    function requestWithdrawBatch(address recipient, uint256 amount) external returns (uint256[] memory);
+    function requestWithdrawBatchWithPermit(address _owner, uint256 _amount, PermitInput calldata _permit) external returns (uint256[] memory);
 
     function batchRegister(IStakingManager.DepositData[] calldata _depositData, uint256[] calldata _bidIds, address _etherFiNode) external;
     function batchCreateBeaconValidators(IStakingManager.DepositData[] calldata _depositData, uint256[] calldata _bidIds, address _etherFiNode) external;

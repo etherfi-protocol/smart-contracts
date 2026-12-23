@@ -45,6 +45,9 @@ contract Liquifier is Initializable, UUPSUpgradeable, DeprecatedOZOwnable, Depre
     // deprecated storage slots
     uint256[3] private __gap_3;
 
+    // Depositors whose stETH is valued 1:1 instead of at the Curve market rate
+    mapping(address => bool) public stEthParDepositors;
+
     //--------------------------------------------------------------------------------------
     //---------------------------------  IMMUTABLES  --------------------------------------
     //--------------------------------------------------------------------------------------
@@ -79,6 +82,7 @@ contract Liquifier is Initializable, UUPSUpgradeable, DeprecatedOZOwnable, Depre
     //-------------------------------------  EVENTS  ---------------------------------------
     //--------------------------------------------------------------------------------------
     event Liquified(address _user, uint256 _toEEthAmount, address _fromToken, bool _isRestaked);
+    event StEthParDepositorUpdated(address indexed account, bool isPar);
 
     //--------------------------------------------------------------------------------------
     //-------------------------------------  ERRORS  ---------------------------------------
@@ -196,7 +200,7 @@ contract Liquifier is Initializable, UUPSUpgradeable, DeprecatedOZOwnable, Depre
         // The L1SyncPool's `_anticipatedDeposit` should be the only place to mint the `token` and always send its entirety to the Liquifier contract
         if(tokenInfos[_token].isL2Eth) _L2SanityChecks(_token);
     
-        uint256 dx = quoteByDiscountedValue(_token, amountReceived, _minOutAmount);
+        uint256 dx = quoteByDiscountedValueFor(msg.sender, _token, amountReceived, _minOutAmount);
         if (isDepositCapReached(_token, dx)) revert Capped();
 
         uint256 eEthShare = liquidityPool.depositToRecipient(msg.sender, dx, _referral);
@@ -324,6 +328,20 @@ contract Liquifier is Initializable, UUPSUpgradeable, DeprecatedOZOwnable, Depre
     }
 
     /**
+     * @notice Set whether a depositor's stETH is valued 1:1 instead of at the Curve market rate
+     * @param _account The depositor address
+     * @param _isPar True to value the depositor's stETH 1:1, false to use the market rate
+     * @dev Adding loosens the quote, so it needs the operating timelock; removing needs the operating multisig.
+     *      Par depositors still pass every price feed and Curve deviation check and still pay the token discount.
+     */
+    function setStEthParDepositor(address _account, bool _isPar) external {
+        _onlyLimitChange(_isPar);
+        if (_account == address(0)) revert AddressZero();
+        stEthParDepositors[_account] = _isPar;
+        emit StEthParDepositorUpdated(_account, _isPar);
+    }
+
+    /**
      * @notice Unwrap the L2ETH
      * @param _l2Eth The address of the L2ETH to unwrap
      * @return The amount of ETH unwrapped
@@ -376,7 +394,41 @@ contract Liquifier is Initializable, UUPSUpgradeable, DeprecatedOZOwnable, Depre
      * @param _amount The amount of the token to quote
      * @return _marketValue The market value of the token
      */
-    function quoteByMarketValue(address _token, uint256 _amount) public view returns (uint256 _marketValue) {
+    function quoteByMarketValue(address _token, uint256 _amount) public view returns (uint256) {
+        return _quoteByMarketValue(_token, _amount, false);
+    }
+
+    /**
+     * @notice Quote the discounted value of the token
+     * @param _token The address of the token to quote
+     * @param _amount The amount of the token to quote
+     * @param _minOutAmount The minimum out amount
+     * @return The discounted value of the token
+     */
+    function quoteByDiscountedValue(address _token, uint256 _amount, uint256 _minOutAmount) public view returns (uint256) {
+        return _quoteByDiscountedValue(_token, _amount, _minOutAmount, false);
+    }
+
+    /**
+     * @notice Quote the discounted value of the token for a specific depositor
+     * @param _depositor The depositor whose stETH par status applies
+     * @param _token The address of the token to quote
+     * @param _amount The amount of the token to quote
+     * @param _minOutAmount The minimum out amount
+     * @return The discounted value `depositWithERC20` would mint for `_depositor`
+     */
+    function quoteByDiscountedValueFor(address _depositor, address _token, uint256 _amount, uint256 _minOutAmount) public view returns (uint256) {
+        return _quoteByDiscountedValue(_token, _amount, _minOutAmount, stEthParDepositors[_depositor]);
+    }
+
+    /**
+     * @notice Quote the market value of the token
+     * @param _token The address of the token to quote
+     * @param _amount The amount of the token to quote
+     * @param _stEthAtPar True to value stETH 1:1 once the price checks pass, false to use the Curve quote
+     * @return _marketValue The market value of the token
+     */
+    function _quoteByMarketValue(address _token, uint256 _amount, bool _stEthAtPar) internal view returns (uint256 _marketValue) {
         if (!isTokenWhitelisted(_token)) revert NotSupportedToken();
 
         if (_token == address(lido)) {
@@ -394,8 +446,9 @@ contract Liquifier is Initializable, UUPSUpgradeable, DeprecatedOZOwnable, Depre
                 uint256 pricefeedValue = uint256(answer).mulDiv(_amount, SHARE_UNIT);
                 uint256 deviation = pricefeedValue > _marketValue ? pricefeedValue - _marketValue : _marketValue - pricefeedValue;
                 if (deviation.mulDiv(BASIS_POINT_SCALE, _marketValue) > maxPriceDeviationInBps) revert InvalidStEthPrice();
+                // par depositors get 1:1 once the checks above pass
                 // if stETH price is temporarily larger than underlying ETH value, we set market value as 1:1
-                _marketValue = Math.min(_marketValue, _amount);
+                _marketValue = _stEthAtPar ? _amount : Math.min(_marketValue, _amount);
             } else {
                 _marketValue = _amount; /// 1:1 from stETH to eETH
             }
@@ -405,21 +458,6 @@ contract Liquifier is Initializable, UUPSUpgradeable, DeprecatedOZOwnable, Depre
         } else {
             revert NotSupportedToken();
         }
-    }
-
-    /**
-     * @notice Quote the discounted value of the token
-     * @param _token The address of the token to quote
-     * @param _amount The amount of the token to quote
-     * @param _minOutAmount The minimum out amount
-     * @return The discounted value of the token
-     */
-    function quoteByDiscountedValue(address _token, uint256 _amount, uint256 _minOutAmount) public view returns (uint256) {
-        uint256 marketValue = quoteByMarketValue(_token, _amount);
-
-        uint256 discountedValue = (BASIS_POINT_SCALE - tokenInfos[_token].discountInBasisPoints).mulDiv(marketValue, BASIS_POINT_SCALE);
-        if (discountedValue < _minOutAmount) revert InvalidSlippage();
-        return discountedValue;
     }
 
     /**
@@ -546,6 +584,22 @@ contract Liquifier is Initializable, UUPSUpgradeable, DeprecatedOZOwnable, Depre
         }
         info.totalDepositedThisPeriod += uint96(_amount);
         info.totalDeposited += uint96(_amount);
+    }
+
+    /**
+     * @notice Quote the discounted value of the token
+     * @param _token The address of the token to quote
+     * @param _amount The amount of the token to quote
+     * @param _minOutAmount The minimum out amount
+     * @param _stEthAtPar True to value stETH 1:1 once the price checks pass, false to use the Curve quote
+     * @return The discounted value of the token
+     */
+    function _quoteByDiscountedValue(address _token, uint256 _amount, uint256 _minOutAmount, bool _stEthAtPar) internal view returns (uint256) {
+        uint256 marketValue = _quoteByMarketValue(_token, _amount, _stEthAtPar);
+
+        uint256 discountedValue = (BASIS_POINT_SCALE - tokenInfos[_token].discountInBasisPoints).mulDiv(marketValue, BASIS_POINT_SCALE);
+        if (discountedValue < _minOutAmount) revert InvalidSlippage();
+        return discountedValue;
     }
 
     /**

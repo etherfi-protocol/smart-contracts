@@ -116,7 +116,7 @@ contract FrozenRateWithdrawalHandler is StdUtils {
     /// @notice (F-010) Reconstructed WRN nextRequestId drift.
     bool public ghost_wrnNextIdDrift;
 
-    /// @notice Split withdrawals (PR #503): set when a requestWithdraw call's
+    /// @notice Split withdrawals (PR #503): set when a requestWithdrawBatch call's
     ///         returned chunks break a split property. See `_checkSplit`.
     bool public ghost_splitCountMismatch;
     bool public ghost_splitSumMismatch;
@@ -160,9 +160,10 @@ contract FrozenRateWithdrawalHandler is StdUtils {
     // WRN flow
     // =====================================================================
 
-    /// @notice Requests up to the actor's whole eETH balance, so amounts above
-    ///         maxWithdrawAmount are split into several requests (PR #503). Every
-    ///         returned id is tracked, and the split is checked per call:
+    /// @notice Requests up to the actor's whole eETH balance through
+    ///         requestWithdrawBatch, so amounts above maxWithdrawAmount are split
+    ///         into several requests (PR #503). Every returned id is
+    ///         tracked, and the split is checked per call:
     ///         chunk count == ceil(amount / max), chunks sum to the amount, every
     ///         chunk <= max and (while max >= 2 * min) >= min, ids consecutive from
     ///         the pre-call nextRequestId, and the actor's eETH shares debited ==
@@ -179,7 +180,7 @@ contract FrozenRateWithdrawalHandler is StdUtils {
         uint256 actorSharesBefore = eETH.shares(actor);
         uint256 wrnSharesBefore = eETH.shares(address(wrn));
         vm.prank(actor);
-        try lp.requestWithdraw(actor, uint256(amount)) returns (uint256[] memory reqIds) {
+        try lp.requestWithdrawBatch(actor, uint256(amount)) returns (uint256[] memory reqIds) {
             _checkSplit(actor, uint256(amount), minA, maxA, nextId, reqIds, actorSharesBefore, wrnSharesBefore);
             callCounts["wrn_req"]++;
             if (reqIds.length > 1) callCounts["wrn_req_split"]++;
