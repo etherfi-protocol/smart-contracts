@@ -41,7 +41,7 @@ upgraded by PR #385, with the exact function name and the role that gates it.
 
 | Contract | Function |
 |---|---|
-| EtherFiAdmin | `setValidatorTaskBatchSize`, `updateMaxFinalizedWithdrawalAmountPerDay`, `updateAcceptableRebaseApr`, `updatePostReportWaitTimeInSlots` |
+| EtherFiAdmin | `setValidatorTaskBatchSize`, `updateMaxFinalizedWithdrawalAmountPerDay`, `updateMaxValidatorFundingAmountPerDay` (raising the cap; replaces `updateMaxNumValidatorsToApprovePerDay`, PR 509), `updateAcceptableRebaseApr`, `updatePostReportWaitTimeInSlots` |
 | EtherFiOracle | `addCommitteeMember`, `removeCommitteeMember`, `setQuorumSize`, `setOracleReportPeriod`, `setConsensusVersion` |
 | EtherFiRedemptionManager | `initializeTokenParameters`, `setCapacity`, `setRefillRatePerSecond`, `setExitFeeBasisPoints`, `setLowWatermarkInBpsOfTvl`, `setExitFeeSplitToTreasuryInBps`, `setPauseUntilDuration` |
 | EtherFiNodesManager | `setPauseUntilDuration`, `updateAllowedForwardedExternalCalls`, `updateAllowedForwardedEigenpodCalls` |
@@ -63,7 +63,7 @@ upgraded by PR #385, with the exact function name and the role that gates it.
 
 | Contract | Function |
 |---|---|
-| EtherFiAdmin | `invalidateValidatorApprovalTask`, `updateMaxValidatorFundingAmountPerDay` (replaces the timelocked `updateMaxNumValidatorsToApprovePerDay`, PR 509) |
+| EtherFiAdmin | `invalidateValidatorApprovalTask`, `updateMaxValidatorFundingAmountPerDay` (lowering the cap, PR 509) |
 | EtherFiOracle | `manageCommitteeMember`, `unpublishReport`, `pauseContract`, `unPauseContract` |
 | EtherFiRedemptionManager | `pauseContract`, `unPauseContract`, `unpauseContractUntil` |
 | EtherFiRestaker | `delegateTo`, `undelegate`, `pauseContract`, `unPauseContract` |

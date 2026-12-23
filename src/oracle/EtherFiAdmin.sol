@@ -215,9 +215,11 @@ contract EtherFiAdmin is Initializable, DeprecatedOZOwnable, UUPSUpgradeable, Ro
     /**
      * @notice Update the most ETH a report may send to validators, scaled to one day
      * @param _maxValidatorFundingAmountPerDay The cap in wei; 0 disables funding
-     * @dev Operating multisig, so funding can be cut at once in an incident
+     * @dev Lowering is instant for the operating multisig, so funding can be cut at once in an incident;
+     *      raising needs the operating timelock
      */
-    function updateMaxValidatorFundingAmountPerDay(uint256 _maxValidatorFundingAmountPerDay) external onlyOperatingMultisig {
+    function updateMaxValidatorFundingAmountPerDay(uint256 _maxValidatorFundingAmountPerDay) external {
+        _onlyLimitChange(_maxValidatorFundingAmountPerDay > maxValidatorFundingAmountPerDay);
         maxValidatorFundingAmountPerDay = _maxValidatorFundingAmountPerDay;
         emit MaxValidatorFundingAmountPerDayUpdated(_maxValidatorFundingAmountPerDay);
     }
