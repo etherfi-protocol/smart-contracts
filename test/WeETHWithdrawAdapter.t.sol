@@ -37,9 +37,9 @@ contract WeETHWithdrawAdapterTest is TestSetup {
 
     function _grantPauseUntilRoles() internal {
         vm.startPrank(roleRegistryInstance.owner());
-        // pauseContractUntil → GUARDIAN_ROLE; unpause + setPauseUntilDuration → OPERATION_MULTISIG_ROLE
+        // pauseContractUntil → GUARDIAN_ROLE; unpause → SUPER_GUARDIAN_ROLE; setPauseUntilDuration → OPERATION_TIMELOCK_ROLE
         roleRegistryInstance.grantRole(roleRegistryInstance.GUARDIAN_ROLE(), pauseUntilPauser);
-        roleRegistryInstance.grantRole(roleRegistryInstance.OPERATION_MULTISIG_ROLE(), unpauseUntilUnpauser);
+        roleRegistryInstance.grantRole(roleRegistryInstance.SUPER_GUARDIAN_ROLE(), unpauseUntilUnpauser);
         roleRegistryInstance.grantRole(roleRegistryInstance.OPERATION_TIMELOCK_ROLE(), pauseUntilDurationSetter);
         vm.stopPrank();
         if (block.timestamp < 1_700_000_000) vm.warp(1_700_000_000);
@@ -83,7 +83,7 @@ contract WeETHWithdrawAdapterTest is TestSetup {
         adapter.pauseUntil();
 
         vm.prank(bob);
-        vm.expectRevert(RoleRegistry.OnlyOperatingMultisig.selector);
+        vm.expectRevert(RoleRegistry.OnlySuperGuardian.selector);
         adapter.unpauseUntil();
     }
 
@@ -175,6 +175,20 @@ contract WeETHWithdrawAdapterTest is TestSetup {
         adapter.requestWithdrawWithPermit(0.5 ether, bob, emptyPermit);
     }
 
+    function test_requestWithdrawBatch_blockedByPauseContractUntil() public {
+        _setupUserWithWeETH(bob, 1 ether, 1 ether);
+
+        _grantPauseUntilRoles();
+        vm.prank(pauseUntilPauser);
+        adapter.pauseUntil();
+
+        vm.prank(bob);
+        vm.expectRevert(
+            abi.encodeWithSelector(PausableUntil.ContractPausedUntil.selector, _pausedUntil())
+        );
+        adapter.requestWithdrawBatch(0.5 ether, bob);
+    }
+
     function test_requestWithdraw_unblockedAfterPauseExpires() public {
         _setupUserWithWeETH(bob, 1 ether, 1 ether);
 
@@ -223,6 +237,17 @@ contract WeETHWithdrawAdapterTest is TestSetup {
         vm.prank(bob);
         _expectBlacklistedRevert(bob);
         adapter.requestWithdraw(0.5 ether, bob);
+    }
+
+    function test_requestWithdrawBatch_blockedByBlacklist() public {
+        _setupUserWithWeETH(bob, 1 ether, 1 ether);
+
+        vm.prank(owner);
+        blacklisterInstance.blacklistUser(bob);
+
+        vm.prank(bob);
+        _expectBlacklistedRevert(bob);
+        adapter.requestWithdrawBatch(0.5 ether, bob);
     }
 
     function test_requestWithdrawWithPermit_blockedByBlacklist() public {
@@ -313,5 +338,97 @@ contract WeETHWithdrawAdapterTest is TestSetup {
             address(roleRegistryInstance),
             address(0)
         );
+    }
+
+    function test_requestWithdraw_abovePoolMax_reverts() public {
+        uint256 max = liquidityPoolInstance.maxWithdrawAmount();
+        _setupUserWithWeETH(bob, 2 * max + 500 ether, type(uint256).max);
+        uint256 weEthAmount = weEthInstance.balanceOf(bob);
+
+        vm.prank(bob);
+        vm.expectRevert(LiquidityPool.InvalidWithdrawalAmount.selector);
+        adapter.requestWithdraw(weEthAmount, bob);
+    }
+
+    function test_requestWithdrawBatch_zero_reverts() public {
+        vm.prank(bob);
+        vm.expectRevert(WeETHWithdrawAdapter.ZeroAmount.selector);
+        adapter.requestWithdrawBatch(0, bob);
+    }
+
+    function test_requestWithdrawBatch_zeroRecipient_reverts() public {
+        vm.prank(bob);
+        vm.expectRevert(WeETHWithdrawAdapter.ZeroAddress.selector);
+        adapter.requestWithdrawBatch(1 ether, address(0));
+    }
+
+    function test_requestWithdrawBatch_abovePoolMax_splits() public {
+        uint256 max = liquidityPoolInstance.maxWithdrawAmount();
+        _setupUserWithWeETH(bob, 2 * max + 500 ether, type(uint256).max);
+        uint256 weEthAmount = weEthInstance.getWeETHByeETH(2 * max + 500 ether);
+        uint256 eEthAmount = weEthInstance.getEETHByWeETH(weEthAmount);
+
+        vm.prank(bob);
+        uint256[] memory requestIds = adapter.requestWithdrawBatch(weEthAmount, bob);
+
+        assertEq(requestIds.length, 3, "chunk count");
+        uint256 total;
+        for (uint256 i = 0; i < 3; i++) {
+            uint256 amount = withdrawRequestNFTInstance.getRequest(requestIds[i]).amountOfEEth;
+            if (i < 2) assertEq(amount, max, "full chunk");
+            assertEq(withdrawRequestNFTInstance.ownerOf(requestIds[i]), bob, "chunk recipient");
+            total += amount;
+        }
+        assertEq(total, eEthAmount, "chunks sum to unwrapped eETH");
+    }
+
+    /// Pins the adapter's upgrade gate: any mix of roles other than UPGRADE_TIMELOCK_ROLE reverts,
+    /// and a holder of only that role upgrades. The pause gates are in test/PausableGates.t.sol.
+    function testFuzz_adapter_upgrade_onlyUpgradeTimelock(address caller, uint16 roleMask) public {
+        _assumeRoleless(caller);
+        bytes32 upgradeTimelockRole = roleRegistryInstance.UPGRADE_TIMELOCK_ROLE();
+        _grantRoleMask(caller, roleMask, upgradeTimelockRole);
+        WeETHWithdrawAdapter newImpl = new WeETHWithdrawAdapter(
+            address(weEthInstance),
+            address(eETHInstance),
+            address(liquidityPoolInstance),
+            address(roleRegistryInstance),
+            address(blacklisterInstance)
+        );
+
+        vm.prank(caller);
+        vm.expectRevert(RoleRegistry.OnlyUpgradeTimelock.selector);
+        adapter.upgradeTo(address(newImpl));
+
+        address upgradeTimelockOnly = makeAddr("upgradeTimelockOnly");
+        _grantSingleRole(upgradeTimelockOnly, upgradeTimelockRole);
+        vm.prank(upgradeTimelockOnly);
+        adapter.upgradeTo(address(newImpl));
+        assertEq(adapter.getImplementation(), address(newImpl));
+    }
+
+    /// @dev requestWithdrawWithPermit forwards to the pool's single-request requestWithdraw, so an
+    ///      above-max amount reverts and leaves the caller's weETH in place.
+    function test_requestWithdrawWithPermit_abovePoolMax_reverts() public {
+        uint256 max = liquidityPoolInstance.maxWithdrawAmount();
+        uint256 eEthIn = 2 * max + 500 ether;
+        // no allowance to the adapter: the permit must provide it
+        _setupUserWithWeETH(alice, eEthIn, 0);
+        uint256 weEthAmount = weEthInstance.balanceOf(alice);
+
+        IWeETH.PermitInput memory signed = weEth_createPermitInput(
+            2, address(adapter), weEthAmount, weEthInstance.nonces(alice), 2**256 - 1, weEthInstance.DOMAIN_SEPARATOR()
+        );
+        IWeETHWithdrawAdapter.PermitInput memory permit = IWeETHWithdrawAdapter.PermitInput({
+            value: signed.value, deadline: signed.deadline, v: signed.v, r: signed.r, s: signed.s
+        });
+        uint256 nextIdBefore = withdrawRequestNFTInstance.nextRequestId();
+
+        vm.prank(alice);
+        vm.expectRevert(LiquidityPool.InvalidWithdrawalAmount.selector);
+        adapter.requestWithdrawWithPermit(weEthAmount, alice, permit);
+
+        assertEq(withdrawRequestNFTInstance.nextRequestId(), nextIdBefore, "no request created");
+        assertEq(weEthInstance.balanceOf(alice), weEthAmount, "weETH stays with the caller");
     }
 }

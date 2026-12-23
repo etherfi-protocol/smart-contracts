@@ -116,8 +116,7 @@ contract PreludeTest is Test, ArrayTestHelper {
                 roleRegistry: address(roleRegistry),
                 priorityWithdrawalQueue: 0x35e7D6feF6f72aDd3c3e39dEc6d9CCc29e3345FA,
                 blacklister: address(blacklisterInstance),
-                etherFiAdminContract: 0x0EF8fa4760Db8f5Cd4d993f3e3416f30f942D705,
-                membershipManager: 0x3d320286E014C3e1ce99Af6d6B00f0C1D63E3000
+                etherFiAdminContract: 0x0EF8fa4760Db8f5Cd4d993f3e3416f30f942D705
             })
         );
         vm.prank(roleRegistry.owner());
@@ -273,23 +272,10 @@ contract PreludeTest is Test, ArrayTestHelper {
         vm.prank(admin);
         liquidityPool.batchCreateBeaconValidators(toArray(initialDepositData), toArray_u256(params.bidId), params.etherFiNode);
 
-        uint256 confirmAmount = params.validatorSize - 1 ether;
-
-        // remaining deposit
-        bytes32 confirmDepositRoot = depositDataRootGenerator.generateDepositDataRoot(
-            pubkey,
-            signature,
-            etherFiNodesManager.addressToCompoundingWithdrawalCredentials(credTarget),
-            confirmAmount
-        );
-        IStakingManager.DepositData memory confirmDepositData = IStakingManager.DepositData({
-            publicKey: pubkey,
-            signature: signature,
-            depositDataRoot: confirmDepositRoot,
-            ipfsHashForEncryptedValidatorKey: "test_ipfs_hash"
-        });
-        vm.prank(admin);
-        liquidityPool.confirmAndFundBeaconValidators(toArray(confirmDepositData), params.validatorSize);
+        // remaining deposit up to the requested size
+        IStakingManager.ValidatorFunding[] memory fundings = toFundings(pubkey, params.validatorSize - 1 ether);
+        vm.prank(LiquidityPool(payable(address(liquidityPool))).etherFiAdminContract());
+        liquidityPool.fundValidators(fundings);
 
         if (params.withdrawable) {
             // Poke some withdrawable funds into the restakedExecutionLayerGwei storage slot of the eigenpod.
@@ -315,6 +301,11 @@ contract PreludeTest is Test, ArrayTestHelper {
             pubkey: pubkey
         });
         return out;
+    }
+
+    function toFundings(bytes memory pubkey, uint256 amount) internal pure returns (IStakingManager.ValidatorFunding[] memory f) {
+        f = new IStakingManager.ValidatorFunding[](1);
+        f[0] = IStakingManager.ValidatorFunding({publicKey: pubkey, amount: amount});
     }
 
     function test_validatorHelper() public {
@@ -374,32 +365,13 @@ contract PreludeTest is Test, ArrayTestHelper {
         bytes memory signature = hex"877bee8d83cac8bf46c89ce50215da0b5e370d282bb6c8599aabdbc780c33833687df5e1f5b5c2de8a6cd20b6572c8b0130b1744310a998e1079e3286ff03e18e4f94de8cdebecf3aaac3277b742adb8b0eea074e619c20d13a1dda6cba6e3df";
 
         // need to link because this validator is already past this step from the old flow
-        vm.prank(admin); // OPERATION_MULTISIG_ROLE for linkLegacyValidatorIds
-        etherFiNodesManager.linkLegacyValidatorIds(toArray_u256(bidId), toArray_bytes(pubkey));
+        _linkLegacyIfNeeded(toArray_u256(bidId), toArray_bytes(pubkey));
 
-        vm.prank(admin);
-        liquidityPool.setValidatorSizeWei(33 ether);
-
-        // The old batchApproveRegistration entry on LP is gone; the equivalent path is now
-        // EtherFiAdmin.executeValidatorApprovalTask -> LP.confirmAndFundBeaconValidators.
-        // Build DepositData here and call confirmAndFundBeaconValidators directly,
-        // pranking the etherFiAdminContract (which carries the oracle-operations role).
-        uint256 validatorSizeWei = liquidityPool.validatorSizeWei();
-        uint256 remainingEthPerValidator = validatorSizeWei - stakingManager.INITIAL_DEPOSIT_AMOUNT();
-        address eigenPod = address(IEtherFiNode(etherFiNodesManager.etherfiNodeAddress(bidId)).getEigenPod());
-        bytes memory withdrawalCredentials = etherFiNodesManager.addressToCompoundingWithdrawalCredentials(eigenPod);
-        bytes32 depositDataRoot = stakingManager.generateDepositDataRoot(pubkey, signature, withdrawalCredentials, remainingEthPerValidator);
-
-        IStakingManager.DepositData[] memory depositData = new IStakingManager.DepositData[](1);
-        depositData[0] = IStakingManager.DepositData({
-            publicKey: pubkey,
-            signature: signature,
-            depositDataRoot: depositDataRoot,
-            ipfsHashForEncryptedValidatorKey: ""
-        });
-
+        // The equivalent of the old batchApproveRegistration is now
+        // EtherFiAdmin.executeValidatorApprovalTask -> LP.fundValidators; call it as the admin contract.
+        IStakingManager.ValidatorFunding[] memory fundings = toFundings(pubkey, 31 ether);
         vm.prank(LiquidityPool(payable(address(liquidityPool))).etherFiAdminContract());
-        liquidityPool.confirmAndFundBeaconValidators(depositData, validatorSizeWei);
+        liquidityPool.fundValidators(fundings);
     }
 
     function test_forwardingWhitelist() public {
@@ -411,8 +383,7 @@ contract PreludeTest is Test, ArrayTestHelper {
         // link it to an arbitrary id
         uint256 legacyID = 10885;
         bytes memory pubkey = hex"8f9c0aab19ee7586d3d470f132842396af606947a0589382483308fdffdaf544078c3be24210677a9c471ce70b3b4c2c";
-        vm.prank(admin); // OPERATION_MULTISIG_ROLE for linkLegacyValidatorIds
-        etherFiNodesManager.linkLegacyValidatorIds(toArray_u256(legacyID), toArray_bytes(pubkey));
+        _linkLegacyIfNeeded(toArray_u256(legacyID), toArray_bytes(pubkey));
 
         // user with no role should not be able to forward calls
         vm.startPrank(user);
@@ -475,8 +446,7 @@ contract PreludeTest is Test, ArrayTestHelper {
         // Setup: link to legacy ID
         uint256 legacyID = 10886;
         bytes memory pubkey = hex"8f9c0aab19ee7586d3d470f132842396af606947a0589382483308fdffdaf544078c3be24210677a9c471ce70b3b4c2c";
-        vm.prank(admin); // OPERATION_MULTISIG_ROLE for linkLegacyValidatorIds
-        etherFiNodesManager.linkLegacyValidatorIds(toArray_u256(legacyID), toArray_bytes(pubkey));
+        _linkLegacyIfNeeded(toArray_u256(legacyID), toArray_bytes(pubkey));
 
         // Setup: create two users with CALL_FORWARDER_ROLE
         address user1 = vm.addr(0x1001);
@@ -658,25 +628,9 @@ contract PreludeTest is Test, ArrayTestHelper {
         vm.prank(admin);
         liquidityPool.batchCreateBeaconValidators(toArray(initialDepositData), bidIds, etherFiNode);
 
-        uint256 validatorSize = 32 ether;
-        uint256 confirmAmount = validatorSize - 1 ether;
-
-        bytes32 confirmDepositRoot = depositDataRootGenerator.generateDepositDataRoot(
-            pubkey,
-            signature,
-            etherFiNodesManager.addressToCompoundingWithdrawalCredentials(eigenPod),
-            confirmAmount
-        );
-
-        IStakingManager.DepositData memory confirmDepositData = IStakingManager.DepositData({
-            publicKey: pubkey,
-            signature: signature,
-            depositDataRoot: confirmDepositRoot,
-            ipfsHashForEncryptedValidatorKey: "test_ipfs_hash"
-        });
-
-        vm.prank(admin);
-        liquidityPool.confirmAndFundBeaconValidators(toArray(confirmDepositData), validatorSize);
+        IStakingManager.ValidatorFunding[] memory fundings = toFundings(pubkey, 31 ether);
+        vm.prank(LiquidityPool(payable(address(liquidityPool))).etherFiAdminContract());
+        liquidityPool.fundValidators(fundings);
     }
 
     function test_withdrawRestakedValidatorETH() public {
@@ -686,8 +640,7 @@ contract PreludeTest is Test, ArrayTestHelper {
         uint256 legacyID = 10885;
 
         // force link this validator
-        vm.prank(admin); // OPERATION_MULTISIG_ROLE for linkLegacyValidatorIds
-        etherFiNodesManager.linkLegacyValidatorIds(toArray_u256(legacyID), toArray_bytes(validatorPubkey));
+        _linkLegacyIfNeeded(toArray_u256(legacyID), toArray_bytes(validatorPubkey));
 
         // Set up rate limiter for the linked EtherFiNode proxy
         address etherFiNodeAddress = etherFiNodesManager.etherfiNodeAddress(uint256(pubkeyHash));
@@ -760,8 +713,7 @@ contract PreludeTest is Test, ArrayTestHelper {
         bytes32 pubkeyHash = etherFiNodesManager.calculateValidatorPubkeyHash(validatorPubkey);
         uint256 legacyID = 10885;
 
-        vm.prank(admin); // OPERATION_MULTISIG_ROLE for linkLegacyValidatorIds
-        etherFiNodesManager.linkLegacyValidatorIds(toArray_u256(legacyID), toArray_bytes(validatorPubkey));
+        _linkLegacyIfNeeded(toArray_u256(legacyID), toArray_bytes(validatorPubkey));
 
         address nodeAddr = etherFiNodesManager.etherfiNodeAddress(uint256(pubkeyHash));
         vm.startPrank(admin);
@@ -967,17 +919,11 @@ contract PreludeTest is Test, ArrayTestHelper {
         vm.expectRevert(IStakingManager.InvalidCaller.selector);
         stakingManager.createBeaconValidators(toArray(initialDepositData), bidIds, address(0));
 
-        // only liquidityPool can call confirmAndFundBeaconValidators
-        bytes32 confirmDepositDataRoot = depositDataRootGenerator.generateDepositDataRoot(pubkey, signature, "", 31 ether);
-        IStakingManager.DepositData memory confirmDepositData = IStakingManager.DepositData({
-            publicKey: pubkey,
-            signature: signature,
-            depositDataRoot: 0,
-            ipfsHashForEncryptedValidatorKey: "test_ipfs_hash"
-        });
+        // only liquidityPool can call fundValidators
+        IStakingManager.ValidatorFunding[] memory fundings = toFundings(pubkey, 31 ether);
         vm.prank(address(admin));
         vm.expectRevert(IStakingManager.InvalidCaller.selector);
-        stakingManager.confirmAndFundBeaconValidators(toArray(confirmDepositData), 32 ether);
+        stakingManager.fundValidators(fundings);
 
 
         // only protocolUpgrader can upgrade etherFiNode
@@ -1229,6 +1175,32 @@ contract PreludeTest is Test, ArrayTestHelper {
         }
     }
 
+    /// @dev Links the legacy ids whose pubkeys are not linked yet. Ops has since linked some of these validators on
+    ///      mainnet (to the same node), so linking them again reverts with AlreadyLinked.
+    function _linkLegacyIfNeeded(uint256[] memory legacyIds, bytes[] memory pubkeys) internal {
+        uint256 n;
+        bool[] memory todo = new bool[](pubkeys.length);
+        for (uint256 i = 0; i < pubkeys.length; i++) {
+            bytes32 pubkeyHash = etherFiNodesManager.calculateValidatorPubkeyHash(pubkeys[i]);
+            if (address(etherFiNodesManager.etherFiNodeFromPubkeyHash(pubkeyHash)) == address(0)) {
+                todo[i] = true;
+                n++;
+            }
+        }
+        if (n == 0) return;
+        uint256[] memory ids = new uint256[](n);
+        bytes[] memory pks = new bytes[](n);
+        uint256 j;
+        for (uint256 i = 0; i < pubkeys.length; i++) {
+            if (!todo[i]) continue;
+            ids[j] = legacyIds[i];
+            pks[j] = pubkeys[i];
+            j++;
+        }
+        vm.prank(admin); // OPERATION_MULTISIG_ROLE for linkLegacyValidatorIds
+        etherFiNodesManager.linkLegacyValidatorIds(ids, pks);
+    }
+
     function _resolvePod(bytes memory pubkey) internal view returns (IEtherFiNode etherFiNode, IEigenPod pod) {
         bytes32 pkHash = etherFiNodesManager.calculateValidatorPubkeyHash(pubkey);
         etherFiNode = etherFiNodesManager.etherFiNodeFromPubkeyHash(pkHash);
@@ -1250,8 +1222,8 @@ contract PreludeTest is Test, ArrayTestHelper {
         legacyIds[1] = 51716;
         legacyIds[2] = 51717;
 
-        vm.startPrank(admin); // OPERATION_MULTISIG_ROLE for linkLegacyValidatorIds
-        etherFiNodesManager.linkLegacyValidatorIds(legacyIds, pubkeys); 
+        _linkLegacyIfNeeded(legacyIds, pubkeys);
+        vm.startPrank(admin);
         vm.stopPrank();
         _setExitRateLimit(172800, 2);
 
@@ -1308,8 +1280,8 @@ contract PreludeTest is Test, ArrayTestHelper {
         legacyIds[2] = 51717;
 
         // Link and init
-        vm.startPrank(admin); // OPERATION_MULTISIG_ROLE for linkLegacyValidatorIds
-        etherFiNodesManager.linkLegacyValidatorIds(legacyIds, pubkeys);
+        _linkLegacyIfNeeded(legacyIds, pubkeys);
+        vm.startPrank(admin);
         vm.stopPrank();
         _setExitRateLimit(172800, 2);
 
@@ -1383,8 +1355,8 @@ contract PreludeTest is Test, ArrayTestHelper {
         legacyIds[1] = 51716;
         legacyIds[2] = 51717;
 
-        vm.startPrank(admin); // OPERATION_MULTISIG_ROLE for linkLegacyValidatorIds
-        etherFiNodesManager.linkLegacyValidatorIds(legacyIds, pubkeys);
+        _linkLegacyIfNeeded(legacyIds, pubkeys);
+        vm.startPrank(admin);
         vm.stopPrank();
 
         // Unauthorized caller -> revert. Node resolved first, since etherfiNodeAddress is an
@@ -1407,8 +1379,8 @@ contract PreludeTest is Test, ArrayTestHelper {
         legacyIds[1] = 51716;
         legacyIds[2] = 51717;
 
-        vm.startPrank(admin); // OPERATION_MULTISIG_ROLE for linkLegacyValidatorIds
-        etherFiNodesManager.linkLegacyValidatorIds(legacyIds, pubkeys); 
+        _linkLegacyIfNeeded(legacyIds, pubkeys);
+        vm.startPrank(admin);
         vm.stopPrank();
         _setExitRateLimit(172800, 2);
 
@@ -1530,8 +1502,7 @@ contract PreludeTest is Test, ArrayTestHelper {
         legacyIds[0] = 51715;
         amounts[0] = 1_000_000_000; // 1 ETH partial exit
 
-        vm.prank(admin); // OPERATION_MULTISIG_ROLE for linkLegacyValidatorIds
-        etherFiNodesManager.linkLegacyValidatorIds(legacyIds, pubkeys);
+        _linkLegacyIfNeeded(legacyIds, pubkeys);
 
         // Grant role to the triggering EOA
         vm.startPrank(roleRegistry.owner());
@@ -1718,8 +1689,7 @@ contract PreludeTest is Test, ArrayTestHelper {
         legacyIds[1] = 51716;
         legacyIds[2] = 51717;
 
-        vm.prank(admin); // OPERATION_MULTISIG_ROLE for linkLegacyValidatorIds
-        etherFiNodesManager.linkLegacyValidatorIds(legacyIds, pubkeys);
+        _linkLegacyIfNeeded(legacyIds, pubkeys);
 
         (, IEigenPod pod0) = _resolvePod(pubkeys[0]);
         (, IEigenPod pod1) = _resolvePod(pubkeys[1]);
@@ -1772,8 +1742,7 @@ contract PreludeTest is Test, ArrayTestHelper {
         pubkeys[0] = PK_16171;
         legacyIds[0] = 51715;
 
-        vm.prank(admin); // OPERATION_MULTISIG_ROLE for linkLegacyValidatorIds
-        etherFiNodesManager.linkLegacyValidatorIds(legacyIds, pubkeys);
+        _linkLegacyIfNeeded(legacyIds, pubkeys);
 
         (, IEigenPod pod0) = _resolvePod(pubkeys[0]);
 
@@ -1791,8 +1760,8 @@ contract PreludeTest is Test, ArrayTestHelper {
         legacyIds[0] = 51715;
         legacyIds[1] = 51716;
 
-        vm.startPrank(admin); // OPERATION_MULTISIG_ROLE for linkLegacyValidatorIds
-        etherFiNodesManager.linkLegacyValidatorIds(legacyIds, pubkeys);
+        _linkLegacyIfNeeded(legacyIds, pubkeys);
+        vm.startPrank(admin);
         vm.stopPrank();
 
         (, IEigenPod pod0) = _resolvePod(pubkeys[0]);
@@ -1844,8 +1813,8 @@ contract PreludeTest is Test, ArrayTestHelper {
         legacyIds[1] = 51716;
         legacyIds[2] = 51717;
 
-        vm.startPrank(admin); // OPERATION_MULTISIG_ROLE for linkLegacyValidatorIds
-        etherFiNodesManager.linkLegacyValidatorIds(legacyIds, pubkeys);
+        _linkLegacyIfNeeded(legacyIds, pubkeys);
+        vm.startPrank(admin);
         vm.stopPrank();
 
         (, IEigenPod pod0) = _resolvePod(pubkeys[0]);
@@ -1891,8 +1860,8 @@ contract PreludeTest is Test, ArrayTestHelper {
         pubkeys[0] = PK_16171;
         legacyIds[0] = 51715;
 
-        vm.startPrank(admin); // OPERATION_MULTISIG_ROLE for linkLegacyValidatorIds
-        etherFiNodesManager.linkLegacyValidatorIds(legacyIds, pubkeys);
+        _linkLegacyIfNeeded(legacyIds, pubkeys);
+        vm.startPrank(admin);
         vm.stopPrank();
 
         (, IEigenPod pod0) = _resolvePod(pubkeys[0]);
@@ -1928,8 +1897,8 @@ contract PreludeTest is Test, ArrayTestHelper {
         legacyIds[0] = 51715;
         legacyIds[1] = 51716;
 
-        vm.startPrank(admin); // OPERATION_MULTISIG_ROLE for linkLegacyValidatorIds
-        etherFiNodesManager.linkLegacyValidatorIds(legacyIds, pubkeys);
+        _linkLegacyIfNeeded(legacyIds, pubkeys);
+        vm.startPrank(admin);
         vm.stopPrank();
 
         (, IEigenPod pod0) = _resolvePod(pubkeys[0]);
@@ -1982,8 +1951,8 @@ contract PreludeTest is Test, ArrayTestHelper {
         legacyIds[1] = 51716;
         legacyIds[2] = 51717;
 
-        vm.startPrank(admin); // OPERATION_MULTISIG_ROLE for linkLegacyValidatorIds
-        etherFiNodesManager.linkLegacyValidatorIds(legacyIds, pubkeys);
+        _linkLegacyIfNeeded(legacyIds, pubkeys);
+        vm.startPrank(admin);
         vm.stopPrank();
 
         (, IEigenPod pod0) = _resolvePod(pubkeys[0]);

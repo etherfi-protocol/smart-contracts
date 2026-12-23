@@ -64,6 +64,7 @@ import "@scripts/deploys/Deployed.s.sol";
 
 import "@etherfi/deposits/DepositAdapter.sol";
 import "@etherfi/withdrawals/interfaces/IWeETHWithdrawAdapter.sol";
+import "@etherfi/withdrawals/WeETHWithdrawAdapter.sol";
 import "@etherfi/withdrawals/PriorityWithdrawalQueue.sol";
 import "@etherfi/governance/Blacklister.sol";
 import "@tests/common/PlaceholderImpl.sol";
@@ -609,12 +610,24 @@ contract TestSetup is Test, ContractCodeChecker, DepositDataGeneration {
                 roleRegistry: address(roleRegistryInstance),
                 priorityWithdrawalQueue: address(priorityQueueInstance),
                 blacklister: address(blacklisterInstance),
-                etherFiAdminContract: address(etherFiAdminInstance),
-                membershipManager: address(membershipManagerV1Instance)
+                etherFiAdminContract: address(etherFiAdminInstance)
             })
         ));
         vm.prank(roleRegistryInstance.owner());
         liquidityPoolInstance.upgradeTo(newLpImpl);
+
+        // Upgrade WeETHWithdrawAdapter alongside the pool so fork tests can reach requestWithdrawBatch.
+        // The live adapter keeps working without it: requestWithdraw still returns a single uint256. Done before the
+        // RoleRegistry swap: at older pinned blocks the live adapter authorizes through onlyProtocolUpgrader.
+        address newWeEthWithdrawAdapterImpl = address(new WeETHWithdrawAdapter(
+            address(weEthInstance),
+            address(eETHInstance),
+            address(liquidityPoolInstance),
+            address(roleRegistryInstance),
+            address(blacklisterInstance)
+        ));
+        vm.prank(roleRegistryInstance.owner());
+        WeETHWithdrawAdapter(address(weEthWithdrawAdapterInstance)).upgradeTo(newWeEthWithdrawAdapterImpl);
 
         // Upgrade WithdrawRequestNFT — legacy `_authorizeUpgrade` is `onlyOwner`,
         // so the call path is independent of RoleRegistry, but we still need the
@@ -653,7 +666,7 @@ contract TestSetup is Test, ContractCodeChecker, DepositDataGeneration {
                 priorityWithdrawalQueue: address(priorityQueueInstance)
             }),
             10_000, 1_000, 7200,
-            100_000 ether, 500, 1000
+            100_000 ether, 1000
         ));
         vm.prank(roleRegistryInstance.owner());
         etherFiAdminInstance.upgradeTo(newAdminImpl);
@@ -717,6 +730,7 @@ contract TestSetup is Test, ContractCodeChecker, DepositDataGeneration {
         bytes32 _upgradeTimelockRole = roleRegistryInstance.UPGRADE_TIMELOCK_ROLE();
         bytes32 _housekeepingRole = roleRegistryInstance.HOUSEKEEPING_OPERATIONS_ROLE();
         bytes32 _guardianRole = roleRegistryInstance.GUARDIAN_ROLE();
+        bytes32 _superGuardianRole = roleRegistryInstance.SUPER_GUARDIAN_ROLE();
         address _roleRegOwner = roleRegistryInstance.owner();
         address _operatingTimelockAddr = deployed.OPERATING_TIMELOCK();
         vm.startPrank(_roleRegOwner);
@@ -756,6 +770,10 @@ contract TestSetup is Test, ContractCodeChecker, DepositDataGeneration {
         roleRegistryInstance.grantRole(_operatingMultisigRole, alice);
         roleRegistryInstance.grantRole(_operatingMultisigRole, admin);
         roleRegistryInstance.grantRole(_operatingMultisigRole, _operatingTimelockAddr);
+        // unpause()/unpauseUntil() are gated by SUPER_GUARDIAN; mirror the addresses tests unpause as.
+        roleRegistryInstance.grantRole(_superGuardianRole, owner);
+        roleRegistryInstance.grantRole(_superGuardianRole, alice);
+        roleRegistryInstance.grantRole(_superGuardianRole, admin);
         vm.stopPrank();
 
         // The freshly-upgraded LP introduces `minWithdrawAmount`/`maxWithdrawAmount`
@@ -844,6 +862,8 @@ contract TestSetup is Test, ContractCodeChecker, DepositDataGeneration {
         roleRegistryInstance.grantRole(roleRegistryInstance.HOUSEKEEPING_OPERATIONS_ROLE(), owner);
         roleRegistryInstance.grantRole(roleRegistryInstance.HOUSEKEEPING_OPERATIONS_ROLE(), alice);
         roleRegistryInstance.grantRole(roleRegistryInstance.GUARDIAN_ROLE(), owner);
+        roleRegistryInstance.grantRole(roleRegistryInstance.SUPER_GUARDIAN_ROLE(), owner);
+        roleRegistryInstance.grantRole(roleRegistryInstance.SUPER_GUARDIAN_ROLE(), alice);
         vm.stopPrank();
 
         vm.startPrank(owner);
@@ -1128,8 +1148,7 @@ contract TestSetup is Test, ContractCodeChecker, DepositDataGeneration {
                 roleRegistry: address(0x0),
                 priorityWithdrawalQueue: address(0x0),
                 blacklister: address(0x0),
-                etherFiAdminContract: address(0x0),
-                membershipManager: address(0x0)
+                etherFiAdminContract: address(0x0)
             })
         );
 
@@ -1243,7 +1262,7 @@ contract TestSetup is Test, ContractCodeChecker, DepositDataGeneration {
                 roleRegistry: address(roleRegistryInstance),
                 priorityWithdrawalQueue: address(priorityQueueProxy)
             }),
-            10_000, 1_000, 7200, 100_000 ether, 500, 1000
+            10_000, 1_000, 7200, 100_000 ether, 1000
         );
         etherFiAdminInstance.upgradeTo(address(etherFiAdminImplementation));
 
@@ -1305,8 +1324,7 @@ contract TestSetup is Test, ContractCodeChecker, DepositDataGeneration {
                 roleRegistry: address(roleRegistryInstance),
                 priorityWithdrawalQueue: address(priorityQueueProxy),
                 blacklister: address(blacklisterInstance),
-                etherFiAdminContract: address(etherFiAdminProxy),
-                membershipManager: address(membershipManagerProxy)
+                etherFiAdminContract: address(etherFiAdminProxy)
             })
         );
         liquidityPoolInstance.upgradeTo(address(liquidityPoolImplementation));
@@ -1407,11 +1425,12 @@ contract TestSetup is Test, ContractCodeChecker, DepositDataGeneration {
         roleRegistryInstance.grantRole(roleRegistryInstance.GUARDIAN_ROLE(), address(alice));
         roleRegistryInstance.grantRole(roleRegistryInstance.GUARDIAN_ROLE(), address(etherFiAdminInstance));
         roleRegistryInstance.grantRole(roleRegistryInstance.GUARDIAN_ROLE(), address(admin));
+        // pause() is gated by SUPER_GUARDIAN; alice pauses WithdrawRequestNFT just below.
+        roleRegistryInstance.grantRole(roleRegistryInstance.SUPER_GUARDIAN_ROLE(), address(alice));
 
         vm.stopPrank();
         vm.startPrank(alice);
         etherFiAdminInstance.setValidatorTaskBatchSize(100);
-        liquidityPoolInstance.setValidatorSizeWei(32 ether);
         liquidityPoolInstance.setMaxWithdrawAmount(1000 ether);
         liquidityPoolInstance.setMinWithdrawAmount(0.001 ether);
         // PR #385: the new per-rebase caps (positive in LP, negative in EtherFiAdmin)
@@ -1445,6 +1464,9 @@ contract TestSetup is Test, ContractCodeChecker, DepositDataGeneration {
         // NODE_OPERATOR_MANAGER_ADMIN_ROLE consolidated into OPERATION_MULTISIG_ROLE
         roleRegistryInstance.grantRole(roleRegistryInstance.OPERATION_MULTISIG_ROLE(), owner);
         roleRegistryInstance.grantRole(roleRegistryInstance.OPERATION_MULTISIG_ROLE(), alice);
+        // unpause()/unpauseUntil() are gated by SUPER_GUARDIAN; mirror the addresses tests unpause as.
+        roleRegistryInstance.grantRole(roleRegistryInstance.SUPER_GUARDIAN_ROLE(), owner);
+        roleRegistryInstance.grantRole(roleRegistryInstance.SUPER_GUARDIAN_ROLE(), alice);
         vm.stopPrank();
 
         // LiquidityPool no longer starts paused at deploy (pause state moved to the namespaced
@@ -1525,7 +1547,7 @@ contract TestSetup is Test, ContractCodeChecker, DepositDataGeneration {
                 priorityWithdrawalQueue: address(priorityQueueInstance)
             }),
             10_000, 1_000, 7200
-        , 100_000 ether, 500, 1000));
+        , 100_000 ether, 1000));
         vm.prank(roleRegistryInstance.owner());
         etherFiAdminInstance.upgradeTo(newAdminImpl);
     }
@@ -1547,7 +1569,7 @@ contract TestSetup is Test, ContractCodeChecker, DepositDataGeneration {
                 priorityWithdrawalQueue: address(priorityQueueInstance)
             }),
             10_000, 1_000, 7200
-        , 100_000 ether, 500, 1000));
+        , 100_000 ether, 1000));
         vm.prank(roleRegistryInstance.owner());
         etherFiAdminInstance.upgradeTo(newAdminImpl);
     }
@@ -1603,6 +1625,7 @@ contract TestSetup is Test, ContractCodeChecker, DepositDataGeneration {
         roleRegistryInstance.grantRole(roleRegistryInstance.OPERATION_MULTISIG_ROLE(), address(etherFiAdminInstance));
         roleRegistryInstance.grantRole(roleRegistryInstance.GUARDIAN_ROLE(), admin);
         roleRegistryInstance.grantRole(roleRegistryInstance.GUARDIAN_ROLE(), address(etherFiAdminInstance));
+        roleRegistryInstance.grantRole(roleRegistryInstance.SUPER_GUARDIAN_ROLE(), admin);
 
         roleRegistryInstance.grantRole(roleRegistryInstance.OPERATION_TIMELOCK_ROLE(), alice);
         roleRegistryInstance.grantRole(roleRegistryInstance.OPERATION_TIMELOCK_ROLE(), owner);
@@ -1620,15 +1643,15 @@ contract TestSetup is Test, ContractCodeChecker, DepositDataGeneration {
         uint256[] memory validatorsToExit = new uint256[](0);
         uint256[] memory exitedValidators = new uint256[](0);
         uint32[] memory  exitTimestamps = new uint32[](0);
-        reportAtPeriod2A = IEtherFiOracle.OracleReport(1, 0, 1024 - 1, 0, 1024 - 1, 1, 0,validatorsToApprove, 0, 0);
-        reportAtPeriod2B = IEtherFiOracle.OracleReport(1, 0, 1024 - 1, 0, 1024 - 1, 1, 0,validatorsToApprove, 1, 0);
-        reportAtPeriod2C = IEtherFiOracle.OracleReport(2, 0, 1024 - 1, 0, 1024 - 1, 1, 0, validatorsToApprove, 1, 0);
-        reportAtPeriod3 = IEtherFiOracle.OracleReport(1, 0, 2048 - 1, 0, 2048 - 1, 1, 0, validatorsToApprove, 1, 0);
-        reportAtPeriod3A = IEtherFiOracle.OracleReport(1, 0, 2048 - 1, 0, 3 * 1024 - 1, 1, 0, validatorsToApprove, 1, 0);
-        reportAtPeriod3B = IEtherFiOracle.OracleReport(1, 0, 2048 - 1, 1, 2 * 1024 - 1, 1, 0, validatorsToApprove, 1, 0);
-        reportAtPeriod4 = IEtherFiOracle.OracleReport(1, 2 * 1024, 1024 * 3 - 1, 2 * 1024, 3 * 1024 - 1, 0, 0, validatorsToApprove, 1, 0);
-        reportAtSlot3071 = IEtherFiOracle.OracleReport(1, 2048, 3072 - 1, 2048, 3072 - 1, 1, 0, validatorsToApprove, 1, 0);
-        reportAtSlot4287 = IEtherFiOracle.OracleReport(1, 3264, 4288 - 1, 3264, 4288 - 1, 1, 0, validatorsToApprove, 1, 0);
+        reportAtPeriod2A = IEtherFiOracle.OracleReport(1, 0, 1024 - 1, 0, 1024 - 1, 1, 0,validatorsToApprove, 0, 0, new uint256[](0));
+        reportAtPeriod2B = IEtherFiOracle.OracleReport(1, 0, 1024 - 1, 0, 1024 - 1, 1, 0,validatorsToApprove, 1, 0, new uint256[](0));
+        reportAtPeriod2C = IEtherFiOracle.OracleReport(2, 0, 1024 - 1, 0, 1024 - 1, 1, 0, validatorsToApprove, 1, 0, new uint256[](0));
+        reportAtPeriod3 = IEtherFiOracle.OracleReport(1, 0, 2048 - 1, 0, 2048 - 1, 1, 0, validatorsToApprove, 1, 0, new uint256[](0));
+        reportAtPeriod3A = IEtherFiOracle.OracleReport(1, 0, 2048 - 1, 0, 3 * 1024 - 1, 1, 0, validatorsToApprove, 1, 0, new uint256[](0));
+        reportAtPeriod3B = IEtherFiOracle.OracleReport(1, 0, 2048 - 1, 1, 2 * 1024 - 1, 1, 0, validatorsToApprove, 1, 0, new uint256[](0));
+        reportAtPeriod4 = IEtherFiOracle.OracleReport(1, 2 * 1024, 1024 * 3 - 1, 2 * 1024, 3 * 1024 - 1, 0, 0, validatorsToApprove, 1, 0, new uint256[](0));
+        reportAtSlot3071 = IEtherFiOracle.OracleReport(1, 2048, 3072 - 1, 2048, 3072 - 1, 1, 0, validatorsToApprove, 1, 0, new uint256[](0));
+        reportAtSlot4287 = IEtherFiOracle.OracleReport(1, 3264, 4288 - 1, 3264, 4288 - 1, 1, 0, validatorsToApprove, 1, 0, new uint256[](0));
     }
 
     function _merkleSetup() internal {
@@ -1827,7 +1850,21 @@ contract TestSetup is Test, ContractCodeChecker, DepositDataGeneration {
         _executeAdminTasks(_report, emptyBytes, emptyBytes, _revertMessage);
     }
 
-    function _executeAdminTasks(IEtherFiOracle.OracleReport memory _report, bytes[] memory _pubKey, bytes[] memory /*_signature*/, string memory _revertMessage) internal {        
+    /// @dev For a report that fails one of EtherFiAdmin's custom-error checks.
+    function _executeAdminTasksRevertingWith(IEtherFiOracle.OracleReport memory _report, bytes4 _revertError) internal {
+        _executeAdminTasksExpecting(_report, abi.encodePacked(_revertError));
+    }
+
+    function _executeAdminTasks(IEtherFiOracle.OracleReport memory _report, bytes[] memory /*_pubKey*/, bytes[] memory /*_signature*/, string memory _revertMessage) internal {
+        bytes memory expected = bytes(_revertMessage).length > 0
+            ? abi.encodeWithSelector(EtherFiAdmin.ReportValidationFailed.selector, _revertMessage)
+            : bytes("");
+        _executeAdminTasksExpecting(_report, expected);
+    }
+
+    /// @dev Publishes the report, waits out the post-report delay and runs executeTasks,
+    ///      expecting `_expectedRevert` when it is non-empty.
+    function _executeAdminTasksExpecting(IEtherFiOracle.OracleReport memory _report, bytes memory _expectedRevert) internal {
         _initReportBlockStamp(_report);
         
         uint32 currentSlot = etherFiOracleInstance.computeSlotAtTimestamp(block.timestamp);
@@ -1853,8 +1890,8 @@ contract TestSetup is Test, ContractCodeChecker, DepositDataGeneration {
             _moveClock(offset);
         }
 
-        if (bytes(_revertMessage).length > 0) {
-            vm.expectRevert(abi.encodeWithSelector(EtherFiAdmin.ReportValidationFailed.selector, _revertMessage));
+        if (_expectedRevert.length > 0) {
+            vm.expectRevert(_expectedRevert);
         }
 
         vm.prank(alice);
@@ -1892,7 +1929,7 @@ contract TestSetup is Test, ContractCodeChecker, DepositDataGeneration {
         uint256[] memory emptyVals = new uint256[](0);
         uint32[] memory emptyVals32 = new uint32[](0);
         uint32 consensusVersion = etherFiOracleInstance.consensusVersion();
-        report = IEtherFiOracle.OracleReport(consensusVersion, 0, 0, 0, 0, 0, 0, emptyVals, 0, 0);
+        report = IEtherFiOracle.OracleReport(consensusVersion, 0, 0, 0, 0, 0, 0, emptyVals, 0, 0, new uint256[](0));
     }
 
     function calculatePermitDigest(address _owner, address spender, uint256 value, uint256 nonce, uint256 deadline, bytes32 domainSeparator) public pure returns (bytes32) {
@@ -2151,10 +2188,12 @@ contract TestSetup is Test, ContractCodeChecker, DepositDataGeneration {
         liquidityPoolInstance.batchRegister(depositDataArray, newValidators, fix_nodeAddress);
         vm.stopPrank();
 
-        vm.startPrank(admin);
-        // TODO(Dave): fix for new deposit flow
-        liquidityPoolInstance.confirmAndFundBeaconValidators(depositDataArray, 32 ether);
-        vm.stopPrank();
+        IStakingManager.ValidatorFunding[] memory fundings = new IStakingManager.ValidatorFunding[](pubKey.length);
+        for (uint256 i = 0; i < pubKey.length; i++) {
+            fundings[i] = IStakingManager.ValidatorFunding({publicKey: pubKey[i], amount: 31 ether});
+        }
+        vm.prank(address(etherFiAdminInstance));
+        liquidityPoolInstance.fundValidators(fundings);
 
         return newValidators;
     }
@@ -2283,8 +2322,7 @@ contract TestSetup is Test, ContractCodeChecker, DepositDataGeneration {
                 roleRegistry: address(roleRegistryInstance),
                 priorityWithdrawalQueue: address(priorityQueueInstance),
                 blacklister: address(blacklisterInstance),
-                etherFiAdminContract: address(etherFiAdminInstance),
-                membershipManager: address(membershipManagerInstance)
+                etherFiAdminContract: address(etherFiAdminInstance)
             })
         ));
         vm.startPrank(roleRegistryInstance.owner());
@@ -2531,6 +2569,78 @@ contract TestSetup is Test, ContractCodeChecker, DepositDataGeneration {
         string memory output_path = string.concat(string("./release/logs/txns/"), string.concat(prefix, string(".json"))); // releast/logs/$(block_number)_{$(block_timestamp)}json
         vm.createDir("./release/logs/txns", true);
         stdJson.write(output, output_path);
+    }
+
+    //--------------------------------------------------------------------------------------
+    //------------------------------  ROLE-GATE FUZZ HELPERS  ------------------------------
+    //--------------------------------------------------------------------------------------
+    // Role-gate fuzz tests give a fuzzed caller an exact set of roles. Callers are bound away
+    // from addresses that already hold a role, since TestSetup's owner/admin/alice hold many.
+
+    /// @dev Every role RoleRegistry defines; bit i of a role mask selects roles[i].
+    function _allRoleIds() internal view returns (bytes32[] memory roles) {
+        roles = new bytes32[](9);
+        roles[0] = roleRegistryInstance.UPGRADE_TIMELOCK_ROLE();
+        roles[1] = roleRegistryInstance.OPERATION_TIMELOCK_ROLE();
+        roles[2] = roleRegistryInstance.OPERATION_MULTISIG_ROLE();
+        roles[3] = roleRegistryInstance.SUPER_GUARDIAN_ROLE();
+        roles[4] = roleRegistryInstance.GUARDIAN_ROLE();
+        roles[5] = roleRegistryInstance.ORACLE_OPERATIONS_ROLE();
+        roles[6] = roleRegistryInstance.HOUSEKEEPING_OPERATIONS_ROLE();
+        roles[7] = roleRegistryInstance.EXECUTOR_OPERATIONS_ROLE();
+        roles[8] = roleRegistryInstance.EIGENPOD_OPERATIONS_ROLE();
+    }
+
+    /// @dev Rejects a fuzzed caller that is address(0), a precompile, a forge address, or holds any role.
+    function _assumeRoleless(address who) internal view {
+        assumeNotZeroAddress(who);
+        assumeNotPrecompile(who);
+        assumeNotForgeAddress(who);
+        bytes32[] memory roles = _allRoleIds();
+        for (uint256 i = 0; i < roles.length; i++) {
+            vm.assume(!roleRegistryInstance.hasRole(roles[i], who));
+        }
+    }
+
+    /// @dev Grants `who` each role whose bit is set in `mask`, skipping `excluded`.
+    function _grantRoleMask(address who, uint256 mask, bytes32 excluded) internal {
+        bytes32[] memory roles = _allRoleIds();
+        address rrOwner = roleRegistryInstance.owner();
+        vm.startPrank(rrOwner);
+        for (uint256 i = 0; i < roles.length; i++) {
+            if ((mask >> i) & 1 == 1 && roles[i] != excluded) roleRegistryInstance.grantRole(roles[i], who);
+        }
+        vm.stopPrank();
+    }
+
+    /// @dev Grants `who` every role except `excluded`.
+    function _grantAllRolesExcept(address who, bytes32 excluded) internal {
+        _grantRoleMask(who, type(uint256).max, excluded);
+    }
+
+    /// @dev Grants `who` exactly one role.
+    function _grantSingleRole(address who, bytes32 role) internal {
+        address rrOwner = roleRegistryInstance.owner();
+        vm.prank(rrOwner);
+        roleRegistryInstance.grantRole(role, who);
+    }
+
+    /// @dev Grants the limit-setter roles selected by `roleSet`: 0 none, 1 operating multisig only,
+    ///      2 operating timelock only, 3 both. Returns which of the two `who` now holds.
+    function _grantLimitRoleSet(address who, uint256 roleSet) internal returns (bool hasTimelock, bool hasMultisig) {
+        hasMultisig = roleSet == 1 || roleSet == 3;
+        hasTimelock = roleSet == 2 || roleSet == 3;
+        if (hasMultisig) _grantSingleRole(who, roleRegistryInstance.OPERATION_MULTISIG_ROLE());
+        if (hasTimelock) _grantSingleRole(who, roleRegistryInstance.OPERATION_TIMELOCK_ROLE());
+    }
+
+    /// @dev Expects the direction gate's revert on the next call when the caller lacks the role
+    ///      for that direction: loosening needs the operating timelock, tightening the multisig.
+    function _expectLimitGate(bool loosens, bool hasTimelock, bool hasMultisig) internal returns (bool allowed) {
+        allowed = loosens ? hasTimelock : hasMultisig;
+        if (!allowed) {
+            vm.expectRevert(loosens ? RoleRegistry.OnlyOperatingTimelock.selector : RoleRegistry.OnlyOperatingMultisig.selector);
+        }
     }
 
     function computeAddressByCreate2(address deployer, bytes memory code, bytes32 salt) public view returns (address) {

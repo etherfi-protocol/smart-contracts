@@ -107,8 +107,9 @@ contract NonEigenPodCredentialsTest is PreludeTest {
     /// @dev The full 1 ETH create then 31 ETH top-up flow against node credentials.
     /// @dev The expected credentials are built literally rather than read back from the resolver.
     ///      Deriving them from the resolver would make this test self-consistent and unable to
-    ///      catch a resolver bug. Here, if any of the three creation paths resolves a different
-    ///      target, its deposit-root check reverts IncorrectBeaconRoot.
+    ///      catch a resolver bug. Here, if a creation path resolves a different target, its
+    ///      deposit-root check reverts IncorrectBeaconRoot. fundValidators builds its own root from the
+    ///      linked node; validator-funding.t.sol checks the credentials its deposits carry.
     function test_podLess_fullCreationFlowUsesNodeCredentials() public {
         address node = _newPodLessNode();
         bytes memory creds = abi.encodePacked(bytes1(0x02), bytes11(0x0), node);
@@ -144,15 +145,9 @@ contract NonEigenPodCredentialsTest is PreludeTest {
         liquidityPool.batchCreateBeaconValidators(toArray(createData), toArray_u256(bidId), node);
         assertEq(liquidityPool.totalValueOutOfLp(), outBefore + 1 ether);
 
-        IStakingManager.DepositData memory confirmData = IStakingManager.DepositData({
-            publicKey: pubkey,
-            signature: signature,
-            depositDataRoot: depositDataRootGenerator.generateDepositDataRoot(pubkey, signature, creds, confirmAmount),
-            ipfsHashForEncryptedValidatorKey: "test_ipfs_hash"
-        });
-
-        vm.prank(admin);
-        liquidityPool.confirmAndFundBeaconValidators(toArray(confirmData), validatorSize);
+        IStakingManager.ValidatorFunding[] memory fundings = toFundings(pubkey, confirmAmount);
+        vm.prank(LiquidityPool(payable(address(liquidityPool))).etherFiAdminContract());
+        liquidityPool.fundValidators(fundings);
 
         assertEq(liquidityPool.totalValueOutOfLp(), outBefore + validatorSize);
         bytes32 pubkeyHash = etherFiNodesManager.calculateValidatorPubkeyHash(pubkey);
@@ -507,8 +502,7 @@ contract NonEigenPodCredentialsTest is PreludeTest {
         uint256[] memory legacyIds = new uint256[](1);
         pubkeys[0] = PK_16171;
         legacyIds[0] = 51715;
-        vm.prank(admin); // OPERATION_MULTISIG_ROLE for linkLegacyValidatorIds
-        etherFiNodesManager.linkLegacyValidatorIds(legacyIds, pubkeys);
+        _linkLegacyIfNeeded(legacyIds, pubkeys);
 
         (, IEigenPod pod) = _resolvePod(pubkeys[0]);
 
@@ -535,8 +529,7 @@ contract NonEigenPodCredentialsTest is PreludeTest {
         uint256[] memory legacyIds = new uint256[](1);
         pubkeys[0] = PK_16171;
         legacyIds[0] = 51715;
-        vm.prank(admin); // OPERATION_MULTISIG_ROLE for linkLegacyValidatorIds
-        etherFiNodesManager.linkLegacyValidatorIds(legacyIds, pubkeys);
+        _linkLegacyIfNeeded(legacyIds, pubkeys);
 
         (, IEigenPod pod) = _resolvePod(pubkeys[0]);
 
@@ -592,8 +585,7 @@ contract NonEigenPodCredentialsTest is PreludeTest {
         pubkeys[0] = PK_16171;
         legacyIds[0] = 51715;
 
-        vm.prank(admin); // OPERATION_MULTISIG_ROLE for linkLegacyValidatorIds
-        etherFiNodesManager.linkLegacyValidatorIds(legacyIds, pubkeys);
+        _linkLegacyIfNeeded(legacyIds, pubkeys);
 
         (IEtherFiNode node, IEigenPod pod) = _resolvePod(pubkeys[0]);
 

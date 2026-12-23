@@ -45,7 +45,6 @@ interface ILiquidityPool {
         address priorityWithdrawalQueue;
         address blacklister;
         address etherFiAdminContract;
-        address membershipManager;
     }
 
     enum SourceOfFunds {
@@ -57,7 +56,6 @@ interface ILiquidityPool {
 
     function totalValueOutOfLp() external view returns (uint128);
     function totalValueInLp() external view returns (uint128);
-    function validatorSizeWei() external view returns (uint256);
     function getTotalEtherClaimOf(address _user) external view returns (uint256);
     function getTotalPooledEther() external view returns (uint256);
     function sharesForAmount(uint256 _amount) external view returns (uint256);
@@ -69,18 +67,18 @@ interface ILiquidityPool {
 
     function deposit() external payable returns (uint256);
     function deposit(address _referral) external payable returns (uint256);
-    function deposit(address _user, address _referral) external payable returns (uint256);
     function depositToRecipient(address _recipient, uint256 _amount, address _referral) external returns (uint256);
     function withdraw(address _recipient, uint256 _amount) external returns (uint256);
     function withdraw(uint256 _amount, uint256 _share) external;
     function burnEEthSharesForNonETHWithdrawal(uint256 _amountSharesToBurn, uint256 _withdrawalValueInETH) external;
     function requestWithdraw(address recipient, uint256 amount) external returns (uint256);
     function requestWithdrawWithPermit(address _owner, uint256 _amount, PermitInput calldata _permit) external returns (uint256);
-    function requestMembershipNFTWithdraw(address recipient, uint256 amount, uint256 fee) external returns (uint256);
+    function requestWithdrawBatch(address recipient, uint256 amount) external returns (uint256[] memory);
+    function requestWithdrawBatchWithPermit(address _owner, uint256 _amount, PermitInput calldata _permit) external returns (uint256[] memory);
 
     function batchRegister(IStakingManager.DepositData[] calldata _depositData, uint256[] calldata _bidIds, address _etherFiNode) external;
     function batchCreateBeaconValidators(IStakingManager.DepositData[] calldata _depositData, uint256[] calldata _bidIds, address _etherFiNode) external;
-    function confirmAndFundBeaconValidators(IStakingManager.DepositData[] calldata depositData, uint256 validatorSizeWei) external;
+    function fundValidators(IStakingManager.ValidatorFunding[] calldata fundings) external;
 
     function registerValidatorSpawner(address _user) external;
     function unregisterValidatorSpawner(address _user) external;
@@ -90,5 +88,4 @@ interface ILiquidityPool {
     function transferLockedEthForPriority(uint128 _amount) external;
 
     function burnEEthShares(uint256 shares) external;
-    function setValidatorSizeWei(uint256 _size) external;
 }

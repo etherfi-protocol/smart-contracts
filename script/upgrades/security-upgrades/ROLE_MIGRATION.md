@@ -41,14 +41,14 @@ upgraded by PR #385, with the exact function name and the role that gates it.
 
 | Contract | Function |
 |---|---|
-| EtherFiAdmin | `setValidatorTaskBatchSize`, `updateMaxFinalizedWithdrawalAmountPerDay`, `updateMaxNumValidatorsToApprovePerDay`, `updateAcceptableRebaseApr`, `updatePostReportWaitTimeInSlots` |
+| EtherFiAdmin | `setValidatorTaskBatchSize`, `updateMaxFinalizedWithdrawalAmountPerDay`, `updateMaxValidatorFundingAmountPerDay` (raising the cap; replaces `updateMaxNumValidatorsToApprovePerDay`, PR 509), `updateAcceptableRebaseApr`, `updatePostReportWaitTimeInSlots` |
 | EtherFiOracle | `addCommitteeMember`, `removeCommitteeMember`, `setQuorumSize`, `setOracleReportPeriod`, `setConsensusVersion` |
 | EtherFiRedemptionManager | `initializeTokenParameters`, `setCapacity`, `setRefillRatePerSecond`, `setExitFeeBasisPoints`, `setLowWatermarkInBpsOfTvl`, `setExitFeeSplitToTreasuryInBps`, `setPauseUntilDuration` |
 | EtherFiNodesManager | `setPauseUntilDuration`, `updateAllowedForwardedExternalCalls`, `updateAllowedForwardedEigenpodCalls` |
 | EtherFiRateLimiter | `updateConsumers`, `createNewLimiter`, `setCapacity`, `setRefillRate`, `setRemaining` |
 | BucketRateLimiter | `setCapacity`, `setRefillRatePerSecond`, `registerToken`, `setCapacityPerToken`, `setRefillRatePerSecondPerToken`, `updateConsumer` |
 | AuctionManager | `setPauseUntilDuration` |
-| LiquidityPool | `setValidatorSizeWei`, `registerValidatorSpawner`, `setFeeRecipient`, `setPauseUntilDuration` |
+| LiquidityPool | `setValidatorSizeWei` (removed in PR 509), `registerValidatorSpawner`, `setFeeRecipient`, `setPauseUntilDuration` |
 | Liquifier | `updateDepositCap`, `updateTimeBoundCapRefreshInterval`, `updateDiscountInBasisPoints`, `updateQuoteStEthWithCurve`, `setPauseUntilDuration` |
 | WithdrawRequestNFT | `validateRequest`, `updateShareRemainderSplitToTreasuryInBps`, `setPauseUntilDuration` |
 | EETH | `setPauseUntilDuration`, `recoverETH`, `recoverERC20`, `recoverERC721` |
@@ -63,7 +63,7 @@ upgraded by PR #385, with the exact function name and the role that gates it.
 
 | Contract | Function |
 |---|---|
-| EtherFiAdmin | `invalidateValidatorApprovalTask` |
+| EtherFiAdmin | `invalidateValidatorApprovalTask`, `updateMaxValidatorFundingAmountPerDay` (lowering the cap, PR 509) |
 | EtherFiOracle | `manageCommitteeMember`, `unpublishReport`, `pauseContract`, `unPauseContract` |
 | EtherFiRedemptionManager | `pauseContract`, `unPauseContract`, `unpauseContractUntil` |
 | EtherFiRestaker | `delegateTo`, `undelegate`, `pauseContract`, `unPauseContract` |
@@ -130,11 +130,11 @@ functions run inside the upgrade-timelock batch (Batch 1, see `transactions.s.so
 | Contract | Function |
 |---|---|
 | EtherFiAdmin | `executeValidatorApprovalTask` |
-| LiquidityPool | `batchCreateBeaconValidators`, `confirmAndFundBeaconValidators` |
+| LiquidityPool | `batchCreateBeaconValidators`, `fundValidators` (was `confirmAndFundBeaconValidators` before PR 509) |
 | StakingManager | `invalidateRegisteredBeaconValidator` |
 | PriorityWithdrawalQueue | `fulfillRequests`, `invalidateRequests` |
 
-> `LiquidityPool.confirmAndFundBeaconValidators` is gated by
+> `LiquidityPool.fundValidators` is gated by
 > `if (msg.sender != etherFiAdminContract) onlyOracleOperations(msg.sender)` —
 > i.e. callable by the `EtherFiAdmin` contract **or** an `ORACLE_OPERATIONS_ROLE`
 > holder.
@@ -193,7 +193,7 @@ Listed here so the audit doesn't flag a missing role grant.
 | Contract | Function | Gate |
 |---|---|---|
 | EtherFiNode (per-validator) | various | `msg.sender == EtherFiNodesManager` |
-| StakingManager | `createBeaconValidators`, `registerBeaconValidators`, `confirmAndFundBeaconValidators` | `msg.sender == liquidityPool` |
+| StakingManager | `createBeaconValidators`, `registerBeaconValidators`, `fundValidators` (was `confirmAndFundBeaconValidators`) | `msg.sender == liquidityPool` |
 | AuctionManager | various bid hooks | `msg.sender == stakingManagerContractAddress` (`onlyStakingManagerContract`) |
 | LiquidityPool | various | `msg.sender == etherFiAdminContract` (`onlyEtherFiAdmin`) |
 | EETH / WeETH | `mintShares`, `burnShares` | `msg.sender == liquidityPool` (`onlyPoolContract`) |
@@ -289,7 +289,7 @@ No action needed on these three — verify the values still match `Deployed.s.so
 
 | Role | Holder constant in script | Value to set | Functions it gates (verified in §1) |
 |---|---|---|---|
-| `ORACLE_OPERATIONS_ROLE` | `HOLDER_ORACLE_OPERATIONS_ROLE` | _fill in_ | `EtherFiAdmin.executeValidatorApprovalTask`; `LiquidityPool.batchCreateBeaconValidators / confirmAndFundBeaconValidators`; `StakingManager.invalidateRegisteredBeaconValidator`; `PriorityWithdrawalQueue.fulfillRequests / invalidateRequests` |
+| `ORACLE_OPERATIONS_ROLE` | `HOLDER_ORACLE_OPERATIONS_ROLE` | _fill in_ | `EtherFiAdmin.executeValidatorApprovalTask`; `LiquidityPool.batchCreateBeaconValidators / fundValidators`; `StakingManager.invalidateRegisteredBeaconValidator`; `PriorityWithdrawalQueue.fulfillRequests / invalidateRequests` |
 | `HOUSEKEEPING_OPERATIONS_ROLE` | `HOLDER_HOUSEKEEPING_OPERATIONS_ROLE` | _fill in_ | `EtherFiNodesManager.sweepFunds / completeQueuedETHWithdrawals / completeQueuedWithdrawals`; `EtherFiRestaker.stEthClaimWithdrawals / completeQueuedWithdrawals / withdrawEther`; `Liquifier.withdrawEther / sendToEtherFiRestaker`; `WithdrawRequestNFT.handleRemainder`; `PriorityWithdrawalQueue.handleRemainder`; `AuctionManager.transferAccumulatedRevenue`; `RestakingRewardsRouter.recoverERC20` |
 | `EXECUTOR_OPERATIONS_ROLE` | `HOLDER_EXECUTOR_OPERATIONS_ROLE` | _fill in_ | `EtherFiNodesManager.queueETHWithdrawal / queueWithdrawals / requestExecutionLayerTriggeredWithdrawal / requestConsolidation / linkLegacyValidatorIds`; `EtherFiRestaker.stEthRequestWithdrawal / depositIntoStrategy / queueWithdrawals`; `StakingManager.instantiateEtherFiNode`; `CumulativeMerkleRewardsDistributor.setPendingMerkleRoot / finalizeMerkleRoot` |
 | `EIGENPOD_OPERATIONS_ROLE` | `HOLDER_EIGENPOD_OPERATIONS_ROLE` | _fill in_ | `EtherFiNodesManager.startCheckpoint / verifyCheckpointProofs / forwardExternalCall / forwardEigenPodCall` |
@@ -337,8 +337,8 @@ Sizing guidance:
 
 Each constant sets the duration that a single `pauseContractUntil()` call locks
 the contract for. From `PausableUntil.sol`: `MIN_PAUSE_DURATION = 8 hours`,
-`MAX_PAUSE_DURATION = 30 days`, `PAUSER_UNTIL_COOLDOWN = 7 days` — a pauser can
-re-arm only after `duration + 7 day cooldown`.
+`MAX_PAUSE_DURATION = 30 days`. A pauser can re-arm as soon as the current
+timed pause ends or is lifted.
 
 `executeOperatingConfig` sets these on exactly the **11** contracts that mix in
 `PausableUntil` and expose `setPauseUntilDuration` (all `onlyAdmin`). Contracts

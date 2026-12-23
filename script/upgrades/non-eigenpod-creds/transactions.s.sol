@@ -193,7 +193,8 @@ contract NonEigenPodCredsTransactions is DeployNonEigenPodCreds {
     }
 
     function _etherFiAdminImmutableSelectors() internal pure returns (bytes4[] memory s) {
-        s = new bytes4[](14);
+        // maxAcceptableNumValidatorsToApprovePerDay is left out: PR 509 removed it.
+        s = new bytes4[](13);
         s[0] = bytes4(keccak256("etherFiOracle()"));
         s[1] = bytes4(keccak256("stakingManager()"));
         s[2] = bytes4(keccak256("auctionManager()"));
@@ -206,8 +207,7 @@ contract NonEigenPodCredsTransactions is DeployNonEigenPodCreds {
         s[9] = bytes4(keccak256("maxValidatorTaskBatchSize()"));
         s[10] = bytes4(keccak256("maxNumberOfRequestsToFinalizePerReport()"));
         s[11] = bytes4(keccak256("maxAcceptableFinalizedWithdrawalAmountPerDay()"));
-        s[12] = bytes4(keccak256("maxAcceptableNumValidatorsToApprovePerDay()"));
-        s[13] = bytes4(keccak256("staleOracleReportBlockWindow()"));
+        s[12] = bytes4(keccak256("staleOracleReportBlockWindow()"));
     }
 
     function _snapshotImmutables() internal {
@@ -339,12 +339,10 @@ contract NonEigenPodCredsTransactions is DeployNonEigenPodCreds {
         vm.prank(ADMIN_EOA);
         liquidityPool.batchCreateBeaconValidators(dd, bidIds, node);
 
-        // top-up root is built over 31 ETH, not 32
-        IStakingManager.DepositData[] memory dd31 = new IStakingManager.DepositData[](1);
-        dd31[0] = dd[0];
-        dd31[0].depositDataRoot = depositDataRootGenerator.generateDepositDataRoot(pubkey, sig, creds, 31 ether);
-        vm.prank(ADMIN_EOA);
-        liquidityPool.confirmAndFundBeaconValidators(dd31, 32 ether);
+        IStakingManager.ValidatorFunding[] memory fundings = new IStakingManager.ValidatorFunding[](1);
+        fundings[0] = IStakingManager.ValidatorFunding({publicKey: pubkey, amount: 31 ether});
+        vm.prank(ETHERFI_ADMIN);
+        liquidityPool.fundValidators(fundings);
 
         console2.log("[OK] pod-less validator spun up on node", node);
         return (node, pubkey);

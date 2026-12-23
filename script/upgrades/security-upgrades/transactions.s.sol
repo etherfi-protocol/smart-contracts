@@ -560,8 +560,7 @@ contract SecurityUpgradesScript is Script, SecurityUpgradesConstants, Utils {
                 roleRegistry: ROLE_REGISTRY,
                 priorityWithdrawalQueue: PRIORITY_WITHDRAWAL_QUEUE,
                 blacklister: blacklisterProxy,
-                etherFiAdminContract: ETHERFI_ADMIN,
-                membershipManager: MEMBERSHIP_MANAGER
+                etherFiAdminContract: ETHERFI_ADMIN
             })
         );
         codeChecker.assertByteCodeMatch(liquidityPoolImpl, address(fresh2));
@@ -649,7 +648,6 @@ contract SecurityUpgradesScript is Script, SecurityUpgradesConstants, Utils {
             ADMIN_MAX_VALIDATOR_TASK_BATCH_SIZE,
             ADMIN_STALE_ORACLE_REPORT_BLOCK_WINDOW,
             ADMIN_MAX_FINALIZED_WITHDRAWAL_AMOUNT_PER_DAY,
-            ADMIN_MAX_VALIDATORS_TO_APPROVE_PER_DAY,
             ADMIN_MAX_REQUESTS_TO_FINALIZE_PER_REPORT
         );
         codeChecker.assertByteCodeMatch(etherFiAdminImpl, address(fresh));
@@ -924,7 +922,8 @@ contract SecurityUpgradesScript is Script, SecurityUpgradesConstants, Utils {
     }
     // oracle
     function _adminImmSels() internal pure returns (bytes4[] memory s) {
-        s = new bytes4[](14);
+        // maxAcceptableNumValidatorsToApprovePerDay is left out: PR 509 removed it.
+        s = new bytes4[](13);
         s[0]  = bytes4(keccak256("etherFiOracle()"));
         s[1]  = bytes4(keccak256("stakingManager()"));
         s[2]  = bytes4(keccak256("auctionManager()"));
@@ -936,9 +935,8 @@ contract SecurityUpgradesScript is Script, SecurityUpgradesConstants, Utils {
         s[8]  = bytes4(keccak256("maxAcceptableRebaseAprInBps()"));
         s[9]  = bytes4(keccak256("maxValidatorTaskBatchSize()"));
         s[10] = bytes4(keccak256("maxAcceptableFinalizedWithdrawalAmountPerDay()"));
-        s[11] = bytes4(keccak256("maxAcceptableNumValidatorsToApprovePerDay()"));
-        s[12] = bytes4(keccak256("staleOracleReportBlockWindow()"));
-        s[13] = bytes4(keccak256("maxNumberOfRequestsToFinalizePerReport()"));
+        s[11] = bytes4(keccak256("staleOracleReportBlockWindow()"));
+        s[12] = bytes4(keccak256("maxNumberOfRequestsToFinalizePerReport()"));
     }
     function _oracleImmSels() internal pure returns (bytes4[] memory s) {
         s = new bytes4[](3);
@@ -1492,7 +1490,6 @@ contract SecurityUpgradesScript is Script, SecurityUpgradesConstants, Utils {
         require(address(lp.priorityWithdrawalQueue())  == PRIORITY_WITHDRAWAL_QUEUE,  "LP.priorityWithdrawalQueue");
         require(address(lp.blacklister())              == blacklisterProxy,           "LP.blacklister");
         require(lp.etherFiAdminContract()              == ETHERFI_ADMIN,              "LP.etherFiAdminContract");
-        require(lp.membershipManager()                 == MEMBERSHIP_MANAGER,         "LP.membershipManager");
 
         WeETHToken w = WeETHToken(WEETH);
         require(address(w.eETH())          == EETH,            "WeETH.eETH");
@@ -1564,7 +1561,6 @@ contract SecurityUpgradesScript is Script, SecurityUpgradesConstants, Utils {
         require(a.maxValidatorTaskBatchSize()         == ADMIN_MAX_VALIDATOR_TASK_BATCH_SIZE, "EFAdmin.maxValidatorTaskBatchSize");
         require(a.staleOracleReportBlockWindow()      == ADMIN_STALE_ORACLE_REPORT_BLOCK_WINDOW, "EFAdmin.staleOracleReportBlockWindow");
         require(a.maxAcceptableFinalizedWithdrawalAmountPerDay() == ADMIN_MAX_FINALIZED_WITHDRAWAL_AMOUNT_PER_DAY, "EFAdmin.maxAcceptableFinalizedWithdrawalAmountPerDay");
-        require(a.maxAcceptableNumValidatorsToApprovePerDay()    == ADMIN_MAX_VALIDATORS_TO_APPROVE_PER_DAY,       "EFAdmin.maxAcceptableNumValidatorsToApprovePerDay");
         require(a.maxNumberOfRequestsToFinalizePerReport()       == ADMIN_MAX_REQUESTS_TO_FINALIZE_PER_REPORT,    "EFAdmin.maxNumberOfRequestsToFinalizePerReport");
 
         EtherFiOracle o = EtherFiOracle(ETHERFI_ORACLE);
@@ -2650,7 +2646,7 @@ contract SecurityUpgradesScript is Script, SecurityUpgradesConstants, Utils {
     function _emptyReport() private view returns (IEtherFiOracle.OracleReport memory report) {
         uint256[] memory emptyVals = new uint256[](0);
         uint32 cv = EtherFiOracle(ETHERFI_ORACLE).consensusVersion();
-        report = IEtherFiOracle.OracleReport(cv, 0, 0, 0, 0, 0, 0, emptyVals, 0, 0);
+        report = IEtherFiOracle.OracleReport(cv, 0, 0, 0, 0, 0, 0, emptyVals, 0, 0, new uint256[](0));
     }
 
     function _makeRedemptionPermissive() private {

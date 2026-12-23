@@ -60,18 +60,20 @@ contract BlacklistTest is TestSetup {
 
     function test_blacklist_user_is_blacklisted() public {
         assertTrue(blacklisterInstance.blacklistedUntil(blacklisted) > block.timestamp);
+        assertTrue(blacklisterInstance.isBlacklisted(blacklisted));
     }
 
     function test_blacklist_unblacklist_clears_flag() public {
         vm.prank(owner);
         blacklisterInstance.unblacklistUser(blacklisted);
         assertFalse(blacklisterInstance.blacklistedUntil(blacklisted) > block.timestamp);
+        assertFalse(blacklisterInstance.isBlacklisted(blacklisted));
     }
 
     function test_blacklist_requires_role() public {
         address rando = vm.addr(0xBEEF);
         vm.prank(rando);
-        vm.expectRevert(RoleRegistry.OnlyOperatingMultisig.selector);
+        vm.expectRevert(RoleRegistry.OnlySuperGuardian.selector);
         blacklisterInstance.blacklistUser(rando);
     }
 
@@ -215,6 +217,25 @@ contract BlacklistTest is TestSetup {
         liquidityPoolInstance.requestWithdrawWithPermit(alice, 1 ether, permit);
     }
 
+    function test_blacklist_LiquidityPool_requestWithdrawBatch_reverts() public {
+        vm.prank(blacklisted);
+        _expectBlacklistedRevert(blacklisted);
+        liquidityPoolInstance.requestWithdrawBatch(alice, 1 ether);
+    }
+
+    function test_blacklist_LiquidityPool_requestWithdrawBatch_reverts_blacklisted_recipient() public {
+        vm.prank(alice);
+        _expectBlacklistedRevert(blacklisted);
+        liquidityPoolInstance.requestWithdrawBatch(blacklisted, 1 ether);
+    }
+
+    function test_blacklist_LiquidityPool_requestWithdrawBatchWithPermit_reverts() public {
+        ILiquidityPool.PermitInput memory permit;
+        vm.prank(blacklisted);
+        _expectBlacklistedRevert(blacklisted);
+        liquidityPoolInstance.requestWithdrawBatchWithPermit(alice, 1 ether, permit);
+    }
+
     // -------------------------------------------------------------------------
     // Liquifier
     // -------------------------------------------------------------------------
@@ -230,34 +251,6 @@ contract BlacklistTest is TestSetup {
         vm.prank(blacklisted);
         _expectBlacklistedRevert(blacklisted);
         liquifierInstance.depositWithERC20WithPermit(address(stEth), 1 ether, 0, address(0), permit);
-    }
-
-    // -------------------------------------------------------------------------
-    // MembershipManager (V1)
-    // -------------------------------------------------------------------------
-
-    function test_blacklist_MembershipManager_unwrapForEEthAndBurn_reverts() public {
-        vm.prank(blacklisted);
-        _expectBlacklistedRevert(blacklisted);
-        membershipManagerV1Instance.unwrapForEEthAndBurn(1);
-    }
-
-    function test_blacklist_MembershipManager_requestWithdraw_reverts() public {
-        vm.prank(blacklisted);
-        _expectBlacklistedRevert(blacklisted);
-        membershipManagerV1Instance.requestWithdraw(1, 1 ether);
-    }
-
-    function test_blacklist_MembershipManager_requestWithdrawAndBurn_reverts() public {
-        vm.prank(blacklisted);
-        _expectBlacklistedRevert(blacklisted);
-        membershipManagerV1Instance.requestWithdrawAndBurn(1);
-    }
-
-    function test_blacklist_MembershipManager_claim_reverts() public {
-        vm.prank(blacklisted);
-        _expectBlacklistedRevert(blacklisted);
-        membershipManagerV1Instance.claim(1);
     }
 
     // -------------------------------------------------------------------------
@@ -313,6 +306,23 @@ contract BlacklistTest is TestSetup {
         roleRegistryInstance.grantRole(role, who);
     }
 
+    function test_isBlacklisted_followsTheWindow() public {
+        _grantBlacklistUntilRoleTo(owner);
+
+        uint256 t0 = block.timestamp;
+        assertFalse(blacklisterInstance.isBlacklisted(tempBlacklisted));
+
+        vm.prank(owner);
+        blacklisterInstance.blacklistUserUntil(tempBlacklisted);
+        assertTrue(blacklisterInstance.isBlacklisted(tempBlacklisted));
+
+        // Same strict `>` as nonBlacklisted: one second before the end it still holds, at the end it lifts.
+        vm.warp(t0 + 3 days - 1);
+        assertTrue(blacklisterInstance.isBlacklisted(tempBlacklisted));
+        vm.warp(t0 + 3 days);
+        assertFalse(blacklisterInstance.isBlacklisted(tempBlacklisted));
+    }
+
     function test_blacklistUserUntil_default_sets_three_days_window() public {
         _grantBlacklistUntilRoleTo(owner);
 
@@ -338,6 +348,52 @@ contract BlacklistTest is TestSetup {
         // After expiry: still open.
         vm.warp(t0 + 3 days + 1);
         blacklisterInstance.nonBlacklisted(tempBlacklisted);
+    }
+
+    /// Pins the Blacklister gates. blacklistUser, setBlacklistUntil and unblacklistUser accept only
+    /// SUPER_GUARDIAN_ROLE: a caller with no role, the operating multisig only, the guardian only,
+    /// or every role but the super guardian reverts. The guardian keeps exactly one power, the
+    /// fixed 3-day blacklistUserUntil, which a super-guardian-only holder cannot use.
+    function testFuzz_blacklister_onlySuperGuardian(address caller, uint8 mode, address user, uint256 until) public {
+        _assumeRoleless(caller);
+        vm.assume(user != address(0) && user != blacklisted);
+        until = bound(until, 1, 3650 days);
+        mode = uint8(bound(mode, 0, 3));
+
+        bytes32 superGuardianRole = roleRegistryInstance.SUPER_GUARDIAN_ROLE();
+        bytes32 guardianRole = roleRegistryInstance.GUARDIAN_ROLE();
+        if (mode == 1) _grantSingleRole(caller, roleRegistryInstance.OPERATION_MULTISIG_ROLE());
+        else if (mode == 2) _grantSingleRole(caller, guardianRole);
+        else if (mode == 3) _grantAllRolesExcept(caller, superGuardianRole);
+        bool hasGuardian = mode >= 2;
+
+        vm.startPrank(caller);
+        vm.expectRevert(RoleRegistry.OnlySuperGuardian.selector);
+        blacklisterInstance.blacklistUser(user);
+        vm.expectRevert(RoleRegistry.OnlySuperGuardian.selector);
+        blacklisterInstance.setBlacklistUntil(user, until);
+        vm.expectRevert(RoleRegistry.OnlySuperGuardian.selector);
+        blacklisterInstance.unblacklistUser(blacklisted);
+
+        if (!hasGuardian) vm.expectRevert(RoleRegistry.OnlyGuardian.selector);
+        blacklisterInstance.blacklistUserUntil(user);
+        vm.stopPrank();
+        assertEq(blacklisterInstance.blacklistedUntil(user), hasGuardian ? block.timestamp + 3 days : 0);
+        assertTrue(blacklisterInstance.isBlacklisted(blacklisted), "permanent blacklist kept");
+
+        address superGuardianOnly = makeAddr("superGuardianOnly");
+        _grantSingleRole(superGuardianOnly, superGuardianRole);
+        vm.startPrank(superGuardianOnly);
+        blacklisterInstance.unblacklistUser(user);
+        vm.expectRevert(RoleRegistry.OnlyGuardian.selector);
+        blacklisterInstance.blacklistUserUntil(user);
+        blacklisterInstance.setBlacklistUntil(user, until);
+        assertEq(blacklisterInstance.blacklistedUntil(user), block.timestamp + until);
+        blacklisterInstance.blacklistUser(user);
+        assertEq(blacklisterInstance.blacklistedUntil(user), type(uint256).max);
+        blacklisterInstance.unblacklistUser(user);
+        assertFalse(blacklisterInstance.isBlacklisted(user));
+        vm.stopPrank();
     }
 
     function test_blacklistUserUntil_default_requires_BLACKLIST_UNTIL_ROLE() public {
@@ -379,7 +435,7 @@ contract BlacklistTest is TestSetup {
     function test_blacklistUserUntil_custom_requires_BLACKLISTER_ROLE() public {
         address rando = vm.addr(0xB16B00B5);
         vm.prank(rando);
-        vm.expectRevert(RoleRegistry.OnlyOperatingMultisig.selector);
+        vm.expectRevert(RoleRegistry.OnlySuperGuardian.selector);
         blacklisterInstance.setBlacklistUntil(tempBlacklisted, 1 days);
     }
 

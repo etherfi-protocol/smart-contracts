@@ -49,13 +49,7 @@ contract ValidatorStateMachineInvariantTest is TestSetup, Deployed {
             roleRegistry: address(roleRegistryInstance),
             priorityWithdrawalQueue: address(priorityQueueInstance),
             blacklister: address(blacklisterInstance),
-            etherFiAdminContract: address(etherFiAdminInstance),
-            // Use the REAL deployed membership manager, not the V0-typed
-            // `membershipManagerInstance` which is never populated on a realistic
-            // fork (only `membershipManagerV1Instance` is, from deployed.MEMBERSHIP_MANAGER()).
-            // Passing address(0) here would diverge the immutable from the production
-            // bootstrap and mis-auth any membership-routed LP path.
-            membershipManager: MEMBERSHIP_MANAGER
+            etherFiAdminContract: address(etherFiAdminInstance)
         }));
         address lpOwner = roleRegistryInstance.owner();
         vm.prank(lpOwner);
@@ -102,7 +96,7 @@ contract ValidatorStateMachineInvariantTest is TestSetup, Deployed {
         // ORACLE_OPERATIONS_ROLE (formerly ETHERFI_ORACLE_EXECUTOR_TASK_MANAGER_ROLE) is required by
         // EtherFiAdmin.executeValidatorApprovalTask.
         roleRegistryInstance.grantRole(roleRegistryInstance.ORACLE_OPERATIONS_ROLE(), ADMIN_EOA);
-        etherFiAdminInstance.updateMaxNumValidatorsToApprovePerDay(etherFiAdminInstance.maxAcceptableNumValidatorsToApprovePerDay());
+        etherFiAdminInstance.updateMaxValidatorFundingAmountPerDay(1_000_000 ether);
         vm.stopPrank();
 
         // Handle any pending oracle report that hasn't been processed yet

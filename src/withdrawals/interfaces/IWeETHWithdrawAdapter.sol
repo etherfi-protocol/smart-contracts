@@ -34,6 +34,14 @@ interface IWeETHWithdrawAdapter {
         PermitInput calldata permit
     ) external returns (uint256 requestId);
 
+    /**
+     * @notice Request withdrawal of any amount using weETH tokens, split into one request per chunk
+     * @param weETHAmount Amount of weETH to withdraw
+     * @param recipient Address that will receive the WithdrawRequestNFTs
+     * @return requestIds The IDs of the created withdrawal requests, in order
+     */
+    function requestWithdrawBatch(uint256 weETHAmount, address recipient) external returns (uint256[] memory requestIds);
+
 
 
     /**

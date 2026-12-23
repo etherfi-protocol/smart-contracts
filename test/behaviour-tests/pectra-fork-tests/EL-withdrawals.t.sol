@@ -87,6 +87,8 @@ contract ELExitsTest is TestSetup {
         uint256 feePer = pod0.getWithdrawalRequestFee();
         uint256 n = reqs.length;
         uint256 valueToSend = feePer * n;
+        // The live exiter's ETH balance drifts (0 at recent blocks); fund the request fee.
+        vm.deal(realElExiter, realElExiter.balance + valueToSend);
 
         vm.expectEmit(true, true, true, true, address(etherFiNodesManager));
         emit IEtherFiNodesManager.ValidatorWithdrawalRequestSent(

@@ -116,6 +116,14 @@ contract FrozenRateWithdrawalHandler is StdUtils {
     /// @notice (F-010) Reconstructed WRN nextRequestId drift.
     bool public ghost_wrnNextIdDrift;
 
+    /// @notice Split withdrawals (PR #503): set when a requestWithdrawBatch call's
+    ///         returned chunks break a split property. See `_checkSplit`.
+    bool public ghost_splitCountMismatch;
+    bool public ghost_splitSumMismatch;
+    bool public ghost_splitChunkOutOfBounds;
+    bool public ghost_splitIdsNotConsecutive;
+    bool public ghost_splitSharesMismatch;
+
     /// @notice (F-022) Coverage gate: set when the per-claim PQ solvency
     ///         tolerance was exercised at the boundary (`amountWithFee = amount - 1`).
     uint256 public ghost_toleranceBoundaryHits;
@@ -152,30 +160,91 @@ contract FrozenRateWithdrawalHandler is StdUtils {
     // WRN flow
     // =====================================================================
 
+    /// @notice Requests up to the actor's whole eETH balance through
+    ///         requestWithdrawBatch, so amounts above maxWithdrawAmount are split
+    ///         into several requests (PR #503). Every returned id is
+    ///         tracked, and the split is checked per call:
+    ///         chunk count == ceil(amount / max), chunks sum to the amount, every
+    ///         chunk <= max and (while max >= 2 * min) >= min, ids consecutive from
+    ///         the pre-call nextRequestId, and the actor's eETH shares debited ==
+    ///         sum(shareOfEEth) == shares the WRN received.
     function wrn_requestWithdraw(uint256 actorSeed, uint128 amount) external {
         address actor = _actor(actorSeed);
         uint256 bal = eETH.balanceOf(actor);
         uint256 minA = lp.minWithdrawAmount();
         uint256 maxA = lp.maxWithdrawAmount();
         if (bal < minA + 1) { callCounts["wrn_req_skipped"]++; return; }
-        uint256 cap = bal < maxA ? bal : maxA;
-        if (cap < minA) { callCounts["wrn_req_skipped"]++; return; }
-        amount = uint128(bound(uint256(amount), minA, cap));
+        amount = uint128(bound(uint256(amount), minA, bal));
 
         uint32 nextId = wrn.nextRequestId();
+        uint256 actorSharesBefore = eETH.shares(actor);
+        uint256 wrnSharesBefore = eETH.shares(address(wrn));
         vm.prank(actor);
-        try lp.requestWithdraw(actor, uint256(amount)) returns (uint256 reqId) {
-            wrnTokenIds.push(reqId);
-            IWithdrawRequestNFT.WithdrawRequest memory r = wrn.getRequest(reqId);
-            wrnTokenAmount[reqId] = r.amountOfEEth;
-            wrnTokenShares[reqId] = r.shareOfEEth;
-            wrnTokenOwner[reqId] = actor;
-            // (F-010) Was `require(reqId == nextId)`; convert to ghost flag.
-            if (reqId != nextId) ghost_wrnNextIdDrift = true;
+        try lp.requestWithdrawBatch(actor, uint256(amount)) returns (uint256[] memory reqIds) {
+            _checkSplit(actor, uint256(amount), minA, maxA, nextId, reqIds, actorSharesBefore, wrnSharesBefore);
             callCounts["wrn_req"]++;
+            if (reqIds.length > 1) callCounts["wrn_req_split"]++;
         } catch {
             callCounts["wrn_req_revert"]++;
         }
+    }
+
+    function _checkSplit(
+        address actor,
+        uint256 amount,
+        uint256 minA,
+        uint256 maxA,
+        uint32 nextId,
+        uint256[] memory reqIds,
+        uint256 actorSharesBefore,
+        uint256 wrnSharesBefore
+    ) internal {
+        if (reqIds.length != (amount + maxA - 1) / maxA) ghost_splitCountMismatch = true;
+        // (F-010) Was `require(reqId == nextId)`; convert to ghost flag.
+        if (reqIds.length == 0 || reqIds[0] != uint256(nextId)) ghost_wrnNextIdDrift = true;
+        if (uint256(wrn.nextRequestId()) != uint256(nextId) + reqIds.length) ghost_wrnNextIdDrift = true;
+
+        uint256 sumAmount;
+        uint256 sumShares;
+        for (uint256 i = 0; i < reqIds.length; i++) {
+            uint256 reqId = reqIds[i];
+            if (i > 0 && reqId != reqIds[i - 1] + 1) ghost_splitIdsNotConsecutive = true;
+            IWithdrawRequestNFT.WithdrawRequest memory r = wrn.getRequest(reqId);
+            uint256 chunk = uint256(r.amountOfEEth);
+            if (chunk > maxA) ghost_splitChunkOutOfBounds = true;
+            if (chunk < minA) {
+                if (maxA >= 2 * minA) ghost_splitChunkOutOfBounds = true;
+                else callCounts["wrn_req_below_min_edge"]++;
+            }
+            sumAmount += chunk;
+            sumShares += uint256(r.shareOfEEth);
+            wrnTokenIds.push(reqId);
+            wrnTokenAmount[reqId] = r.amountOfEEth;
+            wrnTokenShares[reqId] = r.shareOfEEth;
+            wrnTokenOwner[reqId] = actor;
+        }
+        if (sumAmount != amount) ghost_splitSumMismatch = true;
+        if (actorSharesBefore - eETH.shares(actor) != sumShares) ghost_splitSharesMismatch = true;
+        if (eETH.shares(address(wrn)) - wrnSharesBefore != sumShares) ghost_splitSharesMismatch = true;
+    }
+
+    /// @notice Moves minWithdrawAmount / maxWithdrawAmount (operating multisig) so
+    ///         requests regularly exceed max, including configurations with
+    ///         max < 2 * min where the split's min guarantee does not apply.
+    function setWithdrawBounds(uint96 minSeed, uint96 maxSeed) external {
+        uint256 newMin = bound(uint256(minSeed), 0.001 ether, 5 ether);
+        uint256 newMax = bound(uint256(maxSeed), newMin, 60 ether);
+        bool minFirst = newMin <= lp.maxWithdrawAmount();
+        vm.startPrank(adminActor);
+        if (minFirst) {
+            lp.setMinWithdrawAmount(newMin);
+            lp.setMaxWithdrawAmount(newMax);
+        } else {
+            lp.setMaxWithdrawAmount(newMax);
+            lp.setMinWithdrawAmount(newMin);
+        }
+        vm.stopPrank();
+        callCounts["set_withdraw_bounds"]++;
     }
 
     function wrn_lockAndFinalize(uint8 advanceBy) external {

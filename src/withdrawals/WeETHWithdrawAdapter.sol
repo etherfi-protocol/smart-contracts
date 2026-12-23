@@ -108,22 +108,32 @@ contract WeETHWithdrawAdapter is
         nonBlacklisted
         returns (uint256 requestId) 
     {
-        if (weETHAmount == 0) revert ZeroAmount();
-        if (recipient == address(0)) revert ZeroAddress();
+        uint256 eETHAmount = _unwrapForLiquidityPool(weETHAmount, recipient);
 
-        // Transfer weETH from user to this contract
-        IERC20(address(weETH)).safeTransferFrom(msg.sender, address(this), weETHAmount);
-        
-        // Unwrap weETH to get eETH
-        uint256 eETHAmount = weETH.unwrap(weETHAmount);
-        
-        // Approve eETH to be spent by LiquidityPool
-        IERC20(address(eETH)).safeIncreaseAllowance(address(liquidityPool), eETHAmount);
-        
         // Create withdrawal request through LiquidityPool
         requestId = liquidityPool.requestWithdraw(recipient, eETHAmount);
                 
         return requestId;
+    }
+
+    /**
+     * @notice Request withdrawal of any amount using weETH tokens, split into one request per chunk
+     * @param weETHAmount Amount of weETH to withdraw
+     * @param recipient Address that will receive the WithdrawRequestNFTs
+     * @return requestIds The IDs of the created withdrawal requests, in order
+     * @dev The unwrapped eETH goes through LiquidityPool.requestWithdrawBatch, which splits an amount
+     *      above maxWithdrawAmount into several requests
+     */
+    function requestWithdrawBatch(uint256 weETHAmount, address recipient)
+        external
+        whenNotPaused
+        nonBlacklisted
+        returns (uint256[] memory requestIds)
+    {
+        uint256 eETHAmount = _unwrapForLiquidityPool(weETHAmount, recipient);
+
+        // Create withdrawal requests through LiquidityPool
+        requestIds = liquidityPool.requestWithdrawBatch(recipient, eETHAmount);
     }
 
     /**
@@ -156,6 +166,26 @@ contract WeETHWithdrawAdapter is
     //--------------------------------------------------------------------------------------
     //------------------------------  INTERNAL FUNCTIONS  ----------------------------------
     //--------------------------------------------------------------------------------------
+    /**
+     * @notice Pulls weETH from the caller, unwraps it and approves the eETH to the LiquidityPool
+     * @param weETHAmount Amount of weETH to pull
+     * @param recipient Address that will receive the WithdrawRequestNFTs
+     * @return eETHAmount Amount of eETH unwrapped and approved
+     */
+    function _unwrapForLiquidityPool(uint256 weETHAmount, address recipient) internal returns (uint256 eETHAmount) {
+        if (weETHAmount == 0) revert ZeroAmount();
+        if (recipient == address(0)) revert ZeroAddress();
+
+        // Transfer weETH from user to this contract
+        IERC20(address(weETH)).safeTransferFrom(msg.sender, address(this), weETHAmount);
+        
+        // Unwrap weETH to get eETH
+        eETHAmount = weETH.unwrap(weETHAmount);
+        
+        // Approve eETH to be spent by LiquidityPool
+        IERC20(address(eETH)).safeIncreaseAllowance(address(liquidityPool), eETHAmount);
+    }
+
     /**
      * @notice Authorize contract upgrades
      */

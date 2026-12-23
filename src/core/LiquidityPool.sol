@@ -41,8 +41,8 @@ contract LiquidityPool is Initializable, DeprecatedOZOwnable, UUPSUpgradeable, R
     
     //deprecated storage slots
     uint256[5] private __gap_3;
-
-    uint256 public validatorSizeWei;
+    // Holds the last validatorSizeWei (1901 ETH on mainnet); nothing reads it. Zero it before reusing the slot.
+    uint256 private __deprecated_validatorSizeWei;
     uint256 public maxWithdrawAmount;
     uint256 public minWithdrawAmount;
     bool public escrowMigrationCompleted;
@@ -60,7 +60,6 @@ contract LiquidityPool is Initializable, DeprecatedOZOwnable, UUPSUpgradeable, R
     IPriorityWithdrawalQueue public immutable priorityWithdrawalQueue;
     IBlacklister public immutable blacklister;
     address public immutable etherFiAdminContract;
-    address public immutable membershipManager;
 
     //--------------------------------------------------------------------------------------
     //---------------------------------  CONSTANTS  ---------------------------------------
@@ -98,7 +97,6 @@ contract LiquidityPool is Initializable, DeprecatedOZOwnable, UUPSUpgradeable, R
     error InvalidShareAmount();
     error InsufficientLiquidity();
     error SendFail();
-    error InvalidValidatorSize();
     error RebaseExceedsPositiveCap();
     error AlreadyMigrated();
     error MigrationNotComplete();
@@ -124,7 +122,6 @@ contract LiquidityPool is Initializable, DeprecatedOZOwnable, UUPSUpgradeable, R
         priorityWithdrawalQueue = IPriorityWithdrawalQueue(_constructorAddresses.priorityWithdrawalQueue);
         blacklister = IBlacklister(_constructorAddresses.blacklister);
         etherFiAdminContract = _constructorAddresses.etherFiAdminContract;
-        membershipManager = _constructorAddresses.membershipManager;
         _disableInitializers();
     }
 
@@ -230,22 +227,6 @@ contract LiquidityPool is Initializable, DeprecatedOZOwnable, UUPSUpgradeable, R
         return _deposit(_recipient, 0, _amount);
     }
 
-    /**
-     * @notice Deposit ETH into the Liquidity Pool
-     * @param _user The address of the user
-     * @param _referral The address of the referral
-     * @return uint256 The amount of eETH minted to the caller
-     * @dev Used by ether.fan staking flow
-     */
-    function deposit(address _user, address _referral) external payable nonReentrant whenNotPaused returns (uint256) {
-        if (msg.sender != address(membershipManager)) revert IncorrectCaller();
-        blacklister.nonBlacklisted(_user);
-
-        emit Deposit(msg.sender, msg.value, SourceOfFunds.ETHER_FAN, _referral);
-
-        return _deposit(msg.sender, msg.value, 0);
-    }
-
     //--------------------------------------------------------------------------------------
     //----------------------------  WITHDRAW FUNCTIONS  -------------------------------------
     //--------------------------------------------------------------------------------------
@@ -254,14 +235,12 @@ contract LiquidityPool is Initializable, DeprecatedOZOwnable, UUPSUpgradeable, R
      * @param _recipient The address of the recipient
      * @param _amount The amount of ETH to withdraw
      * @return uint256 The amount of eETH burned
-     * @dev Only callable by the membership manager or the etherFi redemption manager
-     * Live rate withdraw for membershipManager and etherFiRedemptionManager.
+     * @dev Only callable by the etherFi redemption manager
+     * Live rate withdraw for etherFiRedemptionManager.
      * Burns shares at the live rate and pays ETH from the LP to `_recipient`.
      */
     function withdraw(address _recipient, uint256 _amount) external nonReentrant whenNotPaused nonDecreasingRate returns (uint256) {
-        if (msg.sender != address(membershipManager) && msg.sender != address(etherFiRedemptionManager)) {
-            revert IncorrectCaller();
-        }
+        if (msg.sender != address(etherFiRedemptionManager)) revert IncorrectCaller();
         uint256 share = sharesForWithdrawalAmount(_amount);
         if (eETH.balanceOf(msg.sender) < _amount) revert InsufficientLiquidity();
         if (_amount > type(uint128).max || _amount == 0 || share == 0) revert InvalidAmount();
@@ -315,10 +294,7 @@ contract LiquidityPool is Initializable, DeprecatedOZOwnable, UUPSUpgradeable, R
         blacklister.nonBlacklisted(recipient);
         if (amount == 0) revert InvalidWithdrawalAmount();
         if (amount < minWithdrawAmount || amount > maxWithdrawAmount) revert InvalidWithdrawalAmount();
-        uint256 share = sharesForAmount(amount);
-        if (share == 0) revert InvalidShareAmount();
-
-        return _requestWithdraw(recipient, amount, share, SourceOfFunds.EETH);
+        return _requestWithdrawEEth(recipient, amount);
     }
 
     /**
@@ -336,20 +312,46 @@ contract LiquidityPool is Initializable, DeprecatedOZOwnable, UUPSUpgradeable, R
     }
 
     /**
-     * @notice request withdraw of some or all of the eETH backing a MembershipNFT and receive a WithdrawRequestNFT
+     * @notice request withdraw of any amount from pool and receive one WithdrawRequestNFT per chunk
      * @param recipient The address of the recipient
      * @param amount The amount of ETH to withdraw
-     * @param fee The fee amount not used anymore, only kept to maintain compatibility with existing code
-     * @return uint256 The requestId of the WithdrawRequestNFT
-     * @dev Transfers the amount of eETH from MembershipManager to the WithdrawRequestNFT contract & mints an NFT to the recipient
+     * @return requestIds The requestIds of the WithdrawRequestNFTs, in order
+     * @dev Transfers the amount of eETH from msg.senders account to the WithdrawRequestNFT contract & mints NFTs to the recipient.
+     *      An amount above maxWithdrawAmount is split into maxWithdrawAmount requests plus the remainder
+     *      (e.g. 2,500 ETH with a 1,000 ETH max becomes 1,000 + 1,000 + 500).
+     *      A remainder below minWithdrawAmount is topped up to the minimum from the chunk before it
+     *      (e.g. 1,000.00001 ETH becomes 999.99901 + 0.001). Every chunk is at least the minimum while
+     *      maxWithdrawAmount >= 2 * minWithdrawAmount. A total below minWithdrawAmount reverts.
+     *      An amount up to maxWithdrawAmount creates a single request, the same as requestWithdraw.
      */
-    function requestMembershipNFTWithdraw(address recipient, uint256 amount, uint256 fee) public nonReentrant whenNotPaused returns (uint256) {
-        if (msg.sender != address(membershipManager)) revert IncorrectCaller();
-        uint256 share = sharesForAmount(amount);
-        if (amount > type(uint96).max || amount == 0 || share == 0) revert InvalidAmount();
-
-        return _requestWithdraw(recipient, amount, share, SourceOfFunds.ETHER_FAN);
+    function requestWithdrawBatch(address recipient, uint256 amount) public nonReentrant whenNotPaused nonBlacklisted returns (uint256[] memory requestIds) {
+        blacklister.nonBlacklisted(recipient);
+        uint256 minAmount = minWithdrawAmount;
+        if (amount == 0 || amount < minAmount) revert InvalidWithdrawalAmount();
+        uint256 chunkSize = maxWithdrawAmount;
+        requestIds = new uint256[]((amount + chunkSize - 1) / chunkSize);
+        for (uint256 i = 0; i < requestIds.length; i++) {
+            uint256 chunk = amount;
+            if (amount > chunkSize) chunk = amount - chunkSize < minAmount ? amount - minAmount : chunkSize;
+            requestIds[i] = _requestWithdrawEEth(recipient, chunk);
+            amount -= chunk;
+        }
     }
+
+    /**
+     * @notice requestWithdrawBatch with signed permit data to approve the eETH transfer
+     * @param _owner The address of the owner
+     * @param _amount The amount of ETH to withdraw
+     * @param _permit The permit data to approve transfer of eETH
+     * @return uint256[] The requestIds of the WithdrawRequestNFTs, in order
+     * @dev accepts PermitInput signed data to approve transfer of eETH (EIP-2612) so the batch request can happen in 1 tx
+     */
+    function requestWithdrawBatchWithPermit(address _owner, uint256 _amount, PermitInput calldata _permit) external returns (uint256[] memory)
+    {
+        try eETH.permit(msg.sender, address(this), _permit.value, _permit.deadline, _permit.v, _permit.r, _permit.s) {} catch {}
+        return requestWithdrawBatch(_owner, _amount);
+    }
+
 
 
     //--------------------------------------------------------------------------------------
@@ -396,29 +398,23 @@ contract LiquidityPool is Initializable, DeprecatedOZOwnable, UUPSUpgradeable, R
     }
 
     /**
-     * @notice send remaining eth to deposit contract to activate the provided validators
-     * @param _depositData The deposit data for the validators
-     * @param _validatorSizeWei The size of the validators
-     * @dev step 3 of staking flow. Callable directly by oracle ops, or by EtherFiAdmin
-     *      when forwarding from `executeValidatorApprovalTask` (which gates oracle ops at
-     *      its own entry point and tracks task completion on-chain). Both upstream paths
-     *      enforce oracle-ops authorization, so accepting EtherFiAdmin here doesn't widen
-     *      the auth surface.
-    */
-    function confirmAndFundBeaconValidators(
-        IStakingManager.DepositData[] calldata _depositData,
-        uint256 _validatorSizeWei
-    ) external nonReentrant whenNotPaused {
-        if (msg.sender != address(etherFiAdminContract)) roleRegistry.onlyOracleOperations(msg.sender);
-        _requireValidValidatorSize(_validatorSizeWei);
+     * @notice send eth to linked validators, either the leg after the 1 ETH deposit or a later top-up
+     * @param _fundings The pubkey and amount for each deposit
+     * @dev step 4 of staking flow. Only EtherFiAdmin calls this, when it executes an oracle validator
+     *      approval task, so every deposit was agreed by the oracle committee and counted against the
+     *      daily cap. StakingManager derives the withdrawal credentials from the node each pubkey is linked to.
+     */
+    function fundValidators(IStakingManager.ValidatorFunding[] calldata _fundings) external nonReentrant whenNotPaused {
+        if (msg.sender != etherFiAdminContract) revert IncorrectCaller();
 
-        // we have already deposited the initial amount to create the validator on the beacon chain
-        uint256 remainingEthPerValidator = _validatorSizeWei - stakingManager.INITIAL_DEPOSIT_AMOUNT();
+        uint256 total = 0;
+        for (uint256 i = 0; i < _fundings.length; i++) {
+            total += _fundings[i].amount;
+        }
+        if (total > totalValueInLp) revert InsufficientLiquidity();
+        stakingManager.fundValidators{value: total}(_fundings);
 
-        uint256 outboundEthAmountFromLp = remainingEthPerValidator * _depositData.length;
-        stakingManager.confirmAndFundBeaconValidators{value: outboundEthAmountFromLp}(_depositData, _validatorSizeWei);
-
-        _accountForEthSentOut(outboundEthAmountFromLp);
+        _accountForEthSentOut(total);
     }
 
     /**
@@ -530,18 +526,6 @@ contract LiquidityPool is Initializable, DeprecatedOZOwnable, UUPSUpgradeable, R
     //------------------------------  SETTER FUNCTIONS  ------------------------------------
     //--------------------------------------------------------------------------------------
     /**
-     * @notice set the size of validators created when EtherFiAdmin.executeValidatorApprovalTask
-     * @param _validatorSizeWei The size of the validators
-     * @dev set the size of validators created when EtherFiAdmin.executeValidatorApprovalTask
-     *      forwards into confirmAndFundBeaconValidators(). In a future upgrade this will be a
-     *      parameter to that call but was done like this to limit changes to other dependent contracts.
-     */
-    function setValidatorSizeWei(uint256 _validatorSizeWei) external onlyOperatingTimelock {
-        _requireValidValidatorSize(_validatorSizeWei);
-        validatorSizeWei = _validatorSizeWei;
-    }
-
-    /**
      * @notice Set the fee recipient address
      * @param _feeRecipient The address to set as the fee recipient
      * @dev Only callable by the admin
@@ -597,7 +581,19 @@ contract LiquidityPool is Initializable, DeprecatedOZOwnable, UUPSUpgradeable, R
     }
 
     /**
-     * @notice Shared tail for requestWithdraw / requestMembershipNFTWithdraw: moves `amount` eETH
+     * @notice Creates one eETH withdraw request for `amount`, already checked against the min / max
+     * @param recipient The address of the recipient
+     * @param amount The amount of eETH to move
+     * @return uint256 The requestId of the WithdrawRequestNFT
+     */
+    function _requestWithdrawEEth(address recipient, uint256 amount) internal returns (uint256) {
+        uint256 share = sharesForAmount(amount);
+        if (share == 0) revert InvalidShareAmount();
+        return _requestWithdraw(recipient, amount, share, SourceOfFunds.EETH);
+    }
+
+    /**
+     * @notice Tail of requestWithdraw / requestWithdrawBatch: moves `amount` eETH
      * @param recipient The address of the recipient
      * @param amount The amount of eETH to move
      * @param share The share of eETH to move
@@ -688,14 +684,6 @@ contract LiquidityPool is Initializable, DeprecatedOZOwnable, UUPSUpgradeable, R
         (uint256 P1, uint256 S1) = _snapRate();
         // Bootstrap exempt (no rate before/after to compare).
         if (S0 != 0 && S1 != 0 && P1 * S0 < P0 * S1) revert EETHRateDeflation();
-    }
-
-    /**
-     * @notice Checks if the validator size is valid
-     * @param _validatorSizeWei The validator size
-     */
-    function _requireValidValidatorSize(uint256 _validatorSizeWei) internal view {
-        if (_validatorSizeWei < stakingManager.MIN_VALIDATOR_SIZE_WEI() || _validatorSizeWei > stakingManager.MAX_VALIDATOR_SIZE_WEI()) revert InvalidValidatorSize();
     }
 
     /**
