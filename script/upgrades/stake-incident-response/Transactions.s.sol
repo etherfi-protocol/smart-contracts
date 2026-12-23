@@ -34,16 +34,17 @@ interface IDelegationManagerPending {
  *  1 | upgrade_schedule.json                 | ETHERFI_UPGRADE_ADMIN (6/10)        | scheduleBatch on UPGRADE_TIMELOCK (10 days)
  *    | ops_schedule.json                     | ETHERFI_OPERATING_ADMIN (4/7)       | scheduleBatch on OPERATING_TIMELOCK (2 days)
  *    | liquifier_recovery_schedule.json      | ETHERFI_UPGRADE_ADMIN               | only if SEPARATE_LIQUIFIER_RECOVERY_BATCH
- *  2 | pre_upgrade_multisig.json             | ETHERFI_OPERATING_ADMIN             | pause EtherFiOracle, invalidate listed approval tasks
+ *  2 | pre_upgrade_multisig.json             | ETHERFI_OPERATING_ADMIN             | invalidate listed approval tasks (only written if any)
  *  3 | upgrade_execute.json                  | ETHERFI_UPGRADE_ADMIN               | role changes, every upgradeTo, Liquifier recovery
  *    | liquifier_recovery_execute.json       | ETHERFI_UPGRADE_ADMIN               | only if SEPARATE_LIQUIFIER_RECOVERY_BATCH
  *  4 | ops_execute.json                      | ETHERFI_OPERATING_ADMIN             | oracle pause duration, consensus version + 1, ...
  *  5 | post_upgrade_multisig.json            | ETHERFI_OPERATING_ADMIN             | Curve quoting on, validator funding cap, ...
  *  6 | liquid_refer_upgrade.json             | LIQUID_REFER_OWNER (4/7)            | LiquidRefer.upgradeTo (live impl is owner-gated)
- *  7 | oracle_unpause.json                   | a SUPER_GUARDIAN_ROLE Safe          | EtherFiOracle.unpause, after etherfi-oracle-node #396 ships
  *
  * The operating batch can only execute after the upgrade batch: it calls
  * EtherFiOracle.setPauseUntilDuration, which the live oracle does not have.
+ *
+ * The oracle is not paused: the oracle nodes are shut down before the upgrade instead (see README).
  *
  * Usage (after Deploy.s.sol has written deployments.json; add DEPLOY_ON_FORK=true for a dry run
  * before the implementations exist on mainnet):
@@ -70,7 +71,6 @@ contract StakeIncidentResponseTransactions is StakeIncidentResponseParams {
         Batch operating;
         Batch postUpgradeMultisig;
         Batch liquidRefer;
-        Batch oracleUnpause;
     }
 
     struct Expected {
@@ -147,17 +147,15 @@ contract StakeIncidentResponseTransactions is StakeIncidentResponseParams {
         plan.operating = operatingTimelockBatch();
         plan.postUpgradeMultisig = postUpgradeMultisigBatch();
         plan.liquidRefer = liquidReferBatch(impls);
-        plan.oracleUnpause = oracleUnpauseBatch(onCallSafe);
     }
 
-    /// (a) Operating multisig, instant, right before the upgrade executes (#509 rollout step 1).
-    /// Pauses the oracle so no report is in flight across the report layout change, and
-    /// invalidates the listed pre-upgrade approval tasks with the live (old) signature.
+    /// (a) Operating multisig, instant, right before the upgrade executes. Invalidates the listed
+    /// pre-upgrade approval tasks with the live (old) signature; after the upgrade they can be
+    /// neither executed nor invalidated. The oracle itself is not paused: its nodes are shut down.
     function preUpgradeMultisigBatch() public pure returns (Batch memory b) {
         PendingApprovalTask[] memory tasks = pendingApprovalTasksToInvalidate();
-        b = _newBatch("Pre-upgrade operating multisig", ETHERFI_OPERATING_ADMIN, address(0), 0, bytes32(0), 1 + tasks.length);
+        b = _newBatch("Pre-upgrade operating multisig", ETHERFI_OPERATING_ADMIN, address(0), 0, bytes32(0), tasks.length);
         uint256 n;
-        n = _push(b, n, ETHERFI_ORACLE, abi.encodeWithSignature("pause()"));
         for (uint256 i = 0; i < tasks.length; i++) {
             n = _push(
                 b,
@@ -327,14 +325,6 @@ contract StakeIncidentResponseTransactions is StakeIncidentResponseParams {
         _push(b, 0, LIQUID_REFER, abi.encodeCall(UUPSUpgradeable.upgradeTo, (impls[uint256(Impl.LIQUID_REFER_IMPL)])));
     }
 
-    /// Unpause the oracle once etherfi-oracle-node #396 runs on every committee node. unpause is
-    /// onlySuperGuardian after the upgrade.
-    function oracleUnpauseBatch(address onCallSafe) public pure returns (Batch memory b) {
-        address signer = REVOKE_OPERATING_MULTISIG_SUPER_GUARDIAN ? onCallSafe : ETHERFI_OPERATING_ADMIN;
-        b = _newBatch("Oracle unpause", signer, address(0), 0, bytes32(0), 1);
-        _push(b, 0, ETHERFI_ORACLE, abi.encodeWithSignature("unpause()"));
-    }
-
     function _defaultStEthExitFeeBps() internal view returns (uint256 fee) {
         (, , fee,) = EtherFiRedemptionManager(payable(ETHERFI_REDEMPTION_MANAGER)).tokenToRedemptionInfo(STETH);
     }
@@ -368,7 +358,6 @@ contract StakeIncidentResponseTransactions is StakeIncidentResponseParams {
         executeTimelock(plan.operating);
         callAsSafe(plan.postUpgradeMultisig);
         callAsSafe(plan.liquidRefer);
-        callAsSafe(plan.oracleUnpause);
         console2.log("[OK] every batch executed on the fork");
     }
 
@@ -450,10 +439,9 @@ contract StakeIncidentResponseTransactions is StakeIncidentResponseParams {
         _writeTimelock(plan.upgrade, "upgrade_schedule.json", "upgrade_execute.json");
         _writeTimelock(plan.liquifierRecovery, "liquifier_recovery_schedule.json", "liquifier_recovery_execute.json");
         _writeTimelock(plan.operating, "ops_schedule.json", "ops_execute.json");
-        _writeSafe(plan.preUpgradeMultisig, "pre_upgrade_multisig.json");
+        if (plan.preUpgradeMultisig.targets.length > 0) _writeSafe(plan.preUpgradeMultisig, "pre_upgrade_multisig.json");
         _writeSafe(plan.postUpgradeMultisig, "post_upgrade_multisig.json");
         _writeSafe(plan.liquidRefer, "liquid_refer_upgrade.json");
-        _writeSafe(plan.oracleUnpause, "oracle_unpause.json");
     }
 
     function _writeTimelock(Batch memory b, string memory scheduleFile, string memory executeFile) internal {

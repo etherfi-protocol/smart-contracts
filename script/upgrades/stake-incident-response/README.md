@@ -17,7 +17,7 @@ Deploy and governance scripts for PR #503 (with stacked PRs #507, #508, #512 to 
 - Every value in the PARAMETERS section of `Params.s.sol` reviewed (table below). `ON_CALL_SAFE` must be set; the transaction script refuses to run without it.
 - `MAINNET_RPC_URL` for a mainnet RPC.
 - Pending EtherFiAdmin validator approval tasks enumerated (step 5).
-- etherfi-oracle-node #396 ready to deploy. It reads the new report layout from #509 and must ship before the oracle is unpaused.
+- etherfi-oracle-node #396 ready to deploy. It reads the new report layout from #509 and replaces the current nodes after the upgrade.
 
 ## What gets upgraded
 
@@ -58,16 +58,15 @@ Not upgraded, because their compiled bytecode is identical to master: RoleRegist
    It requires each address in `deployments.json` to be the CREATE2 address of this build with the live constructor arguments, rehearses every batch on the fork, checks the end state, then writes the JSON files. Before the deploy, add `DEPLOY_ON_FORK=true` for a dry run.
 3. **Schedule both timelocks.** `ETHERFI_UPGRADE_ADMIN` signs `upgrade_schedule.json` (10 days). `ETHERFI_OPERATING_ADMIN` signs `ops_schedule.json` (2 days). With `SEPARATE_LIQUIFIER_RECOVERY_BATCH`, also `liquifier_recovery_schedule.json`.
 4. **Wait** for the upgrade timelock delay.
-5. **Pre-upgrade multisig.** Right before executing, execute the last published oracle report, then `ETHERFI_OPERATING_ADMIN` signs `pre_upgrade_multisig.json`: pauses EtherFiOracle and invalidates the tasks listed in `pendingApprovalTasksToInvalidate()`. Any approval task created before the upgrade must be executed or invalidated now; after the upgrade it can be neither.
+5. **Shut down the oracle nodes.** Right before executing: make sure the last report that reached consensus has been executed (or that none is pending), execute or invalidate every open validator approval task, then stop every committee node. A report or task left in flight across the upgrade can never execute or be cleared, because #509 changes the report and task hashes. If tasks need invalidating, `ETHERFI_OPERATING_ADMIN` signs `pre_upgrade_multisig.json` (written only when `pendingApprovalTasksToInvalidate()` is non-empty). The oracle contract is not paused.
 6. **Execute the upgrade.** `ETHERFI_UPGRADE_ADMIN` signs `upgrade_execute.json` (and `liquifier_recovery_execute.json` if separate). Rerun the fork test first: if any of the 32 stuck withdrawals fails (for example a frozen cbETH staker), the batch reverts.
 7. **Execute the operating batch.** `ETHERFI_OPERATING_ADMIN` signs `ops_execute.json`. It must run after step 6: the live oracle has no `setPauseUntilDuration`.
 8. **Post-upgrade multisig.** `ETHERFI_OPERATING_ADMIN` signs `post_upgrade_multisig.json`: Curve quoting on, validator funding cap, custom stETH fees at or above the default.
 9. **LiquidRefer.** The LiquidRefer owner Safe signs `liquid_refer_upgrade.json`. It can run any time after the deploy.
-10. **Ship etherfi-oracle-node #396** on every committee node.
-11. **Unpause the oracle.** A super guardian Safe signs `oracle_unpause.json`.
-12. **Post-upgrade checks.** Read each proxy's ERC1967 slot against `deployments.json`, `roleHolders(SUPER_GUARDIAN_ROLE)`, `EtherFiOracle.pauseUntilDuration()` and `consensusVersion()`, `EtherFiAdmin.maxValidatorFundingAmountPerDay()`, `Liquifier.quoteStEthWithCurve()`, and that the 32 withdrawal roots are no longer pending. The first new-format oracle report should execute.
+10. **Start the oracle nodes on etherfi-oracle-node #396** on every committee node.
+11. **Post-upgrade checks.** Read each proxy's ERC1967 slot against `deployments.json`, `roleHolders(SUPER_GUARDIAN_ROLE)`, `EtherFiOracle.pauseUntilDuration()` and `consensusVersion()`, `EtherFiAdmin.maxValidatorFundingAmountPerDay()`, `Liquifier.quoteStEthWithCurve()`, and that the 32 withdrawal roots are no longer pending. The first new-format oracle report should execute.
 
-The upgrade is done when step 12 passes and the oracle has executed one report on the new layout.
+The upgrade is done when step 11 passes and the oracle has executed one report on the new layout.
 
 Not in these scripts: the MembershipManager wind-down (holders exit themselves; `clawback` and `sweepRemainingFunds` follow later) and later par depositors or custom fees, which go through their own operating-timelock or multisig transactions.
 

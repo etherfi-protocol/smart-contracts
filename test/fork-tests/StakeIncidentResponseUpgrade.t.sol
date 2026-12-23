@@ -27,7 +27,7 @@ interface IPendingWithdrawals {
 ///         exact code in script/upgrades/stake-incident-response: Deploy.deployAll, then
 ///         Transactions.buildPlan and rehearse (schedule both timelocks, wait the live delay,
 ///         pre-upgrade multisig, upgrade batch, operating batch, post-upgrade multisig,
-///         LiquidRefer owner upgrade, oracle unpause). Then checks the end state and smoke-tests
+///         LiquidRefer owner upgrade). Then checks the end state and smoke-tests
 ///         user and guardian flows on the upgraded contracts.
 /// Requires MAINNET_RPC_URL. Forks the latest block.
 /// @dev Inherits the script (instead of deploying it with `new`) because the script embeds the
@@ -89,7 +89,7 @@ contract StakeIncidentResponseUpgradeForkTest is Test, StakeIncidentResponseTran
         EtherFiOracle oracle = EtherFiOracle(ETHERFI_ORACLE);
         assertEq(oracle.pauseUntilDuration(), 1 days, "oracle pauseUntilDuration");
         assertEq(oracle.consensusVersion(), consensusVersionBefore + 1, "consensus version bumped once");
-        assertFalse(oracle.paused(), "oracle unpaused at the end");
+        assertFalse(oracle.paused(), "oracle never paused");
         assertEq(EtherFiAdmin(ETHERFI_ADMIN).maxValidatorFundingAmountPerDay(), 20_000 ether, "funding cap");
         assertTrue(Liquifier(payable(LIQUIFIER)).quoteStEthWithCurve(), "Curve quoting on");
 
