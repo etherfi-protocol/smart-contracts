@@ -61,11 +61,9 @@ abstract contract StakeIncidentResponseParams is Utils {
     /// is actually deployed.
     bytes20 internal constant RELEASE_COMMIT = bytes20(hex"341e74c8593a25327ef65cda9201aad719fa6935");
 
-    /// On-call Safe (3 of 8) that becomes a SUPER_GUARDIAN_ROLE holder: indefinite pause, unpause,
-    /// unpauseUntil and blacklist management on every upgraded contract. UNKNOWN: no 3-of-8 Safe
-    /// is recorded in this repo. Left at address(0); Transactions.s.sol refuses to write the
-    /// upgrade batch until it is set here or through the ON_CALL_SAFE environment variable.
-    address internal constant ON_CALL_SAFE = address(0);
+    /// On-call Safe (3 of 8, checked on-chain 2026-12-23) that becomes a SUPER_GUARDIAN_ROLE holder:
+    /// indefinite pause, unpause, unpauseUntil and blacklist management on every upgraded contract.
+    address internal constant ON_CALL_SAFE = 0x31430A3C3023007A6ecbc1eD22C9A53173619BE4;
 
     /// Remove the 1-of-6 exec guardian Safe from SUPER_GUARDIAN_ROLE in the upgrade batch (#503
     /// rollout step 1). It keeps GUARDIAN_ROLE (timed pauses only).
@@ -87,21 +85,6 @@ abstract contract StakeIncidentResponseParams is Utils {
     /// minimum. Assumed 1 day: covers one full report period.
     uint256 internal constant ORACLE_PAUSE_UNTIL_DURATION = 1 days;
 
-    /// Target pauseUntilDuration for the other PausableUntil proxies. Defaults equal the live
-    /// values read on 2026-12-23 (block 26692520), so the operating batch skips them. Change one
-    /// and the operating batch sets it. Bounds: 8 hours to 30 days.
-    uint256 internal constant PAUSE_UNTIL_EETH = 8 hours;                     // live 28800
-    uint256 internal constant PAUSE_UNTIL_WEETH = 8 hours;                    // live 28800
-    uint256 internal constant PAUSE_UNTIL_LIQUIDITY_POOL = 1 days;            // live 86400
-    uint256 internal constant PAUSE_UNTIL_LIQUIFIER = 1 days;                 // live 86400
-    uint256 internal constant PAUSE_UNTIL_ETHERFI_RESTAKER = 2 days;          // live 172800
-    uint256 internal constant PAUSE_UNTIL_CUMULATIVE_MERKLE_REWARDS = 2 days; // live 172800
-    uint256 internal constant PAUSE_UNTIL_WITHDRAW_REQUEST_NFT = 1 days;      // live 86400
-    uint256 internal constant PAUSE_UNTIL_REDEMPTION_MANAGER = 1 days;        // live 86400
-    uint256 internal constant PAUSE_UNTIL_PRIORITY_WITHDRAWAL_QUEUE = 1 days; // live 86400
-    uint256 internal constant PAUSE_UNTIL_WEETH_WITHDRAW_ADAPTER = 1 days;    // live 86400
-    uint256 internal constant PAUSE_UNTIL_AUCTION_MANAGER = 2 days;           // live 172800
-    uint256 internal constant PAUSE_UNTIL_ETHERFI_NODES_MANAGER = 2 days;     // live 172800
 
     /// EtherFiAdmin.updateMaxValidatorFundingAmountPerDay (operating multisig, #509). It is 0
     /// after the upgrade, which only means the oracle funds no validators. Assumed 20,000 ETH,
@@ -129,19 +112,6 @@ abstract contract StakeIncidentResponseParams is Utils {
     /// higher goes to the operating multisig. Assumed empty.
     function customStEthFees() internal pure virtual returns (CustomStEthFee[] memory list) {
         list = new CustomStEthFee[](0);
-    }
-
-    struct PendingApprovalTask {
-        bytes32 reportHash;
-        uint256[] validators;
-    }
-
-    /// Pre-upgrade validator approval tasks to invalidate (#509). A task created before the
-    /// upgrade can be neither executed nor invalidated after it, so before the upgrade executes,
-    /// ops either runs each pending task or lists it here. Read them from ValidatorApprovalTaskCreated
-    /// events without a matching ValidatorApprovalTaskCompleted or ...Invalidated. Assumed empty.
-    function pendingApprovalTasksToInvalidate() internal pure virtual returns (PendingApprovalTask[] memory list) {
-        list = new PendingApprovalTask[](0);
     }
 
     // =====================================================================================

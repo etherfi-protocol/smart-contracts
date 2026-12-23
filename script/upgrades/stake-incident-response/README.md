@@ -14,9 +14,9 @@ Deploy and governance scripts for PR #503 (with stacked PRs #507, #508, #512 to 
 ## Prerequisites
 
 - `forge build` at the release commit. Set `RELEASE_COMMIT` in `Params.s.sol` to it.
-- Every value in the PARAMETERS section of `Params.s.sol` reviewed (table below). `ON_CALL_SAFE` must be set; the transaction script refuses to run without it.
+- Every value in the PARAMETERS section of `Params.s.sol` reviewed (table below). `ON_CALL_SAFE` is set to the 3-of-8 on-call Safe.
 - `MAINNET_RPC_URL` for a mainnet RPC.
-- Pending EtherFiAdmin validator approval tasks enumerated (step 5).
+- No pending EtherFiAdmin validator approval tasks (step 5).
 - etherfi-oracle-node #396 ready to deploy. It reads the new report layout from #509 and replaces the current nodes after the upgrade.
 
 ## What gets upgraded
@@ -58,7 +58,7 @@ Not upgraded, because their compiled bytecode is identical to master: RoleRegist
    It requires each address in `deployments.json` to be the CREATE2 address of this build with the live constructor arguments, rehearses every batch on the fork, checks the end state, then writes the JSON files. Before the deploy, add `DEPLOY_ON_FORK=true` for a dry run.
 3. **Schedule both timelocks.** `ETHERFI_UPGRADE_ADMIN` signs `upgrade_schedule.json` (10 days). `ETHERFI_OPERATING_ADMIN` signs `ops_schedule.json` (2 days). With `SEPARATE_LIQUIFIER_RECOVERY_BATCH`, also `liquifier_recovery_schedule.json`.
 4. **Wait** for the upgrade timelock delay.
-5. **Shut down the oracle nodes.** Right before executing: make sure the last report that reached consensus has been executed (or that none is pending), execute or invalidate every open validator approval task, then stop every committee node. A report or task left in flight across the upgrade can never execute or be cleared, because #509 changes the report and task hashes. If tasks need invalidating, `ETHERFI_OPERATING_ADMIN` signs `pre_upgrade_multisig.json` (written only when `pendingApprovalTasksToInvalidate()` is non-empty). The oracle contract is not paused.
+5. **Shut down the oracle nodes.** Right before executing: make sure the last report that reached consensus has been executed (or that none is pending), confirm there are no pending validator approval tasks, then stop every committee node. A report or task left in flight across the upgrade can never execute or be cleared, because #509 changes the report and task hashes. The oracle contract is not paused.
 6. **Execute the upgrade.** `ETHERFI_UPGRADE_ADMIN` signs `upgrade_execute.json` (and `liquifier_recovery_execute.json` if separate). Rerun the fork test first: if any of the 32 stuck withdrawals fails (for example a frozen cbETH staker), the batch reverts.
 7. **Execute the operating batch.** `ETHERFI_OPERATING_ADMIN` signs `ops_execute.json`. It must run after step 6: the live oracle has no `setPauseUntilDuration`.
 8. **Post-upgrade multisig.** `ETHERFI_OPERATING_ADMIN` signs `post_upgrade_multisig.json`: Curve quoting on, validator funding cap, custom stETH fees at or above the default.
@@ -77,18 +77,16 @@ All live in the PARAMETERS section of `Params.s.sol`. Live values read on 2026-1
 | Parameter | Assumed value | Live today | Applied by |
 |---|---|---|---|
 | `RELEASE_COMMIT` | `341e74c8` (head of #509) | n/a | Salts only |
-| `ON_CALL_SAFE` | `address(0)`, must be set | n/a | Upgrade timelock (`grantRole`) |
+| `ON_CALL_SAFE` | `0x31430A3C3023007A6ecbc1eD22C9A53173619BE4` (3 of 8) | n/a | Upgrade timelock (`grantRole`) |
 | `REVOKE_EXEC_GUARDIAN_SUPER_GUARDIAN` | `true` | exec guardian (1 of 6) holds it | Upgrade timelock (`revokeRole`) |
 | `REVOKE_OPERATING_MULTISIG_SUPER_GUARDIAN` | `false` | operating multisig holds it | Upgrade timelock (`revokeRole`) |
 | `SEPARATE_LIQUIFIER_RECOVERY_BATCH` | `false` | n/a | Upgrade timelock |
 | `ORACLE_PAUSE_UNTIL_DURATION` | 1 day | 0 (no timed pause yet) | Operating timelock |
-| `PAUSE_UNTIL_*` (12 proxies) | equal to live, so skipped | 8 h (eETH, weETH), 1 day (LP, Liquifier, WRN, RM, PWQ, adapter), 2 days (Restaker, CMRD, AuctionManager, NodesManager) | Operating timelock |
 | consensus version | live + 1, read when built | 1 | Operating timelock |
 | `VALIDATOR_FUNDING_CAP_PER_DAY` | 20,000 ETH | not present (0 after upgrade) | Operating multisig |
 | `QUOTE_STETH_WITH_CURVE` | `true` | `false` | Operating multisig |
 | `stEthParDepositors()` | empty | n/a | Operating timelock |
 | `customStEthFees()` | empty | n/a | Operating timelock below the default fee (30 bps), multisig otherwise |
-| `pendingApprovalTasksToInvalidate()` | empty | to enumerate | Operating multisig, before the upgrade |
 
 ## Role holders
 

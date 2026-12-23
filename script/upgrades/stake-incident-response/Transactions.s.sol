@@ -34,7 +34,6 @@ interface IDelegationManagerPending {
  *  1 | upgrade_schedule.json                 | ETHERFI_UPGRADE_ADMIN (6/10)        | scheduleBatch on UPGRADE_TIMELOCK (10 days)
  *    | ops_schedule.json                     | ETHERFI_OPERATING_ADMIN (4/7)       | scheduleBatch on OPERATING_TIMELOCK (2 days)
  *    | liquifier_recovery_schedule.json      | ETHERFI_UPGRADE_ADMIN               | only if SEPARATE_LIQUIFIER_RECOVERY_BATCH
- *  2 | pre_upgrade_multisig.json             | ETHERFI_OPERATING_ADMIN             | invalidate listed approval tasks (only written if any)
  *  3 | upgrade_execute.json                  | ETHERFI_UPGRADE_ADMIN               | role changes, every upgradeTo, Liquifier recovery
  *    | liquifier_recovery_execute.json       | ETHERFI_UPGRADE_ADMIN               | only if SEPARATE_LIQUIFIER_RECOVERY_BATCH
  *  4 | ops_execute.json                      | ETHERFI_OPERATING_ADMIN             | oracle pause duration, consensus version + 1, ...
@@ -65,7 +64,6 @@ contract StakeIncidentResponseTransactions is StakeIncidentResponseParams {
     }
 
     struct Plan {
-        Batch preUpgradeMultisig;
         Batch upgrade;
         Batch liquifierRecovery; // empty unless SEPARATE_LIQUIFIER_RECOVERY_BATCH
         Batch operating;
@@ -141,29 +139,11 @@ contract StakeIncidentResponseTransactions is StakeIncidentResponseParams {
     // =====================================================================================
 
     function buildPlan(address[21] memory impls, address onCallSafe) public view returns (Plan memory plan) {
-        plan.preUpgradeMultisig = preUpgradeMultisigBatch();
         plan.upgrade = upgradeTimelockBatch(impls, onCallSafe);
         plan.liquifierRecovery = liquifierRecoveryBatch(impls);
         plan.operating = operatingTimelockBatch();
         plan.postUpgradeMultisig = postUpgradeMultisigBatch();
         plan.liquidRefer = liquidReferBatch(impls);
-    }
-
-    /// (a) Operating multisig, instant, right before the upgrade executes. Invalidates the listed
-    /// pre-upgrade approval tasks with the live (old) signature; after the upgrade they can be
-    /// neither executed nor invalidated. The oracle itself is not paused: its nodes are shut down.
-    function preUpgradeMultisigBatch() public pure returns (Batch memory b) {
-        PendingApprovalTask[] memory tasks = pendingApprovalTasksToInvalidate();
-        b = _newBatch("Pre-upgrade operating multisig", ETHERFI_OPERATING_ADMIN, address(0), 0, bytes32(0), tasks.length);
-        uint256 n;
-        for (uint256 i = 0; i < tasks.length; i++) {
-            n = _push(
-                b,
-                n,
-                ETHERFI_ADMIN,
-                abi.encodeWithSignature("invalidateValidatorApprovalTask(bytes32,uint256[])", tasks[i].reportHash, tasks[i].validators)
-            );
-        }
     }
 
     /// (b) UPGRADE_TIMELOCK batch. The registry owner is the upgrade timelock, so the
@@ -257,25 +237,13 @@ contract StakeIncidentResponseTransactions is StakeIncidentResponseParams {
             OPERATING_TIMELOCK,
             TimelockController(payable(OPERATING_TIMELOCK)).getMinDelay(),
             OPERATING_BATCH_SALT,
-            15 + par.length + fees.length
+            2 + par.length + fees.length
         );
         uint256 n;
 
         // Oracle timed pause duration (#503 change 3). The oracle has no PausableUntil before the
         // upgrade, so this call also pins the batch after the upgrade batch.
         n = _push(b, n, ETHERFI_ORACLE, abi.encodeCall(PausableUntil.setPauseUntilDuration, (ORACLE_PAUSE_UNTIL_DURATION)));
-        n = _pushPauseDurationIfChanged(b, n, EETH, PAUSE_UNTIL_EETH);
-        n = _pushPauseDurationIfChanged(b, n, WEETH, PAUSE_UNTIL_WEETH);
-        n = _pushPauseDurationIfChanged(b, n, LIQUIDITY_POOL, PAUSE_UNTIL_LIQUIDITY_POOL);
-        n = _pushPauseDurationIfChanged(b, n, LIQUIFIER, PAUSE_UNTIL_LIQUIFIER);
-        n = _pushPauseDurationIfChanged(b, n, ETHERFI_RESTAKER, PAUSE_UNTIL_ETHERFI_RESTAKER);
-        n = _pushPauseDurationIfChanged(b, n, CUMULATIVE_MERKLE_REWARDS_DISTRIBUTOR, PAUSE_UNTIL_CUMULATIVE_MERKLE_REWARDS);
-        n = _pushPauseDurationIfChanged(b, n, WITHDRAW_REQUEST_NFT, PAUSE_UNTIL_WITHDRAW_REQUEST_NFT);
-        n = _pushPauseDurationIfChanged(b, n, ETHERFI_REDEMPTION_MANAGER, PAUSE_UNTIL_REDEMPTION_MANAGER);
-        n = _pushPauseDurationIfChanged(b, n, PRIORITY_WITHDRAWAL_QUEUE, PAUSE_UNTIL_PRIORITY_WITHDRAWAL_QUEUE);
-        n = _pushPauseDurationIfChanged(b, n, WEETH_WITHDRAW_ADAPTER, PAUSE_UNTIL_WEETH_WITHDRAW_ADAPTER);
-        n = _pushPauseDurationIfChanged(b, n, AUCTION_MANAGER, PAUSE_UNTIL_AUCTION_MANAGER);
-        n = _pushPauseDurationIfChanged(b, n, ETHERFI_NODES_MANAGER, PAUSE_UNTIL_ETHERFI_NODES_MANAGER);
 
         // #509: reports from nodes still on the old layout must never count.
         uint32 nextVersion = EtherFiOracle(ETHERFI_ORACLE).consensusVersion() + 1;
@@ -329,17 +297,6 @@ contract StakeIncidentResponseTransactions is StakeIncidentResponseParams {
         (, , fee,) = EtherFiRedemptionManager(payable(ETHERFI_REDEMPTION_MANAGER)).tokenToRedemptionInfo(STETH);
     }
 
-    function _pushPauseDurationIfChanged(Batch memory b, uint256 n, address proxy, uint256 target)
-        internal
-        view
-        returns (uint256)
-    {
-        (bool ok, bytes memory ret) = proxy.staticcall(abi.encodeWithSignature("pauseUntilDuration()"));
-        uint256 live = ok && ret.length == 32 ? abi.decode(ret, (uint256)) : 0;
-        if (live == target) return n;
-        return _push(b, n, proxy, abi.encodeCall(PausableUntil.setPauseUntilDuration, (target)));
-    }
-
     // =====================================================================================
     // ================================ REHEARSAL ==========================================
     // =====================================================================================
@@ -352,7 +309,6 @@ contract StakeIncidentResponseTransactions is StakeIncidentResponseParams {
         scheduleTimelock(plan.operating);
         vm.warp(block.timestamp + plan.upgrade.delay + 1);
 
-        callAsSafe(plan.preUpgradeMultisig);
         executeTimelock(plan.upgrade);
         executeTimelock(plan.liquifierRecovery);
         executeTimelock(plan.operating);
@@ -439,7 +395,6 @@ contract StakeIncidentResponseTransactions is StakeIncidentResponseParams {
         _writeTimelock(plan.upgrade, "upgrade_schedule.json", "upgrade_execute.json");
         _writeTimelock(plan.liquifierRecovery, "liquifier_recovery_schedule.json", "liquifier_recovery_execute.json");
         _writeTimelock(plan.operating, "ops_schedule.json", "ops_execute.json");
-        if (plan.preUpgradeMultisig.targets.length > 0) _writeSafe(plan.preUpgradeMultisig, "pre_upgrade_multisig.json");
         _writeSafe(plan.postUpgradeMultisig, "post_upgrade_multisig.json");
         _writeSafe(plan.liquidRefer, "liquid_refer_upgrade.json");
     }
