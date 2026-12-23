@@ -68,7 +68,7 @@ Not upgraded, because their compiled bytecode is identical to master: RoleRegist
 
 The upgrade is done when step 11 passes and the oracle has executed one report on the new layout.
 
-Not in these scripts: the MembershipManager wind-down (holders exit themselves; `clawback` and `sweepRemainingFunds` follow later) and later par depositors or custom fees, which go through their own operating-timelock or multisig transactions.
+Not in these scripts: the MembershipManager wind-down (holders exit themselves; `clawback` and `sweepRemainingFunds` follow later) and later par depositors or custom fees, which the operating multisig adds in its own transactions.
 
 ## Parameters
 
@@ -83,8 +83,8 @@ All live in the PARAMETERS section of `Params.s.sol`. Live values read on 2026-1
 | consensus version | live + 1, read when built | 1 | Operating timelock |
 | `VALIDATOR_FUNDING_CAP_PER_DAY` | 20,000 ETH | not present (0 after upgrade) | Operating multisig |
 | `QUOTE_STETH_WITH_CURVE` | `true` | `false` | Operating multisig |
-| `stEthParDepositors()` | empty | n/a | Operating timelock |
-| `customStEthFees()` | empty | n/a | Operating timelock below the default fee (30 bps), multisig otherwise |
+| `stEthParDepositors()` | empty, pending BD | n/a | Operating multisig (post-upgrade batch) |
+| `customStEthFees()` | empty, pending BD | n/a | Operating multisig (post-upgrade batch) |
 
 ## Role holders
 

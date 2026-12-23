@@ -221,18 +221,15 @@ contract StakeIncidentResponseTransactions is StakeIncidentResponseParams {
     }
 
     /// (c) OPERATING_TIMELOCK batch. Every call is onlyOperatingTimelock (setPauseUntilDuration,
-    /// setConsensusVersion) or a loosening that _onlyLimitChange routes to the timelock.
-    /// Built from live state: rebuild it right before proposing.
+    /// setConsensusVersion). Built from live state: rebuild it right before proposing.
     function operatingTimelockBatch() public view returns (Batch memory b) {
-        address[] memory par = stEthParDepositors();
-        CustomStEthFee[] memory fees = customStEthFees();
         b = _newBatch(
             "Operating timelock batch",
             ETHERFI_OPERATING_ADMIN,
             OPERATING_TIMELOCK,
             TimelockController(payable(OPERATING_TIMELOCK)).getMinDelay(),
             OPERATING_BATCH_SALT,
-            12 + par.length + fees.length
+            12
         );
         uint256 n;
 
@@ -246,40 +243,29 @@ contract StakeIncidentResponseTransactions is StakeIncidentResponseParams {
         // #509: reports from nodes still on the old layout must never count.
         uint32 nextVersion = EtherFiOracle(ETHERFI_ORACLE).consensusVersion() + 1;
         n = _push(b, n, ETHERFI_ORACLE, abi.encodeCall(EtherFiOracle.setConsensusVersion, (nextVersion)));
-
-        // #519: adding a 1:1 stETH depositor loosens, so it needs the timelock.
-        for (uint256 i = 0; i < par.length; i++) {
-            n = _push(b, n, LIQUIFIER, abi.encodeCall(Liquifier.setStEthParDepositor, (par[i], true)));
-        }
-        // #518: a custom fee below the default loosens.
-        uint256 defaultFee = _defaultStEthExitFeeBps();
-        for (uint256 i = 0; i < fees.length; i++) {
-            if (fees[i].feeInBps < defaultFee) {
-                n = _push(
-                    b, n, ETHERFI_REDEMPTION_MANAGER, abi.encodeCall(EtherFiRedemptionManager.setCustomStEthFee, (fees[i].account, fees[i].feeInBps))
-                );
-            }
-        }
         _shrink(b, n);
     }
 
     /// (d) Operating multisig, instant, after both timelock batches. Each call is
     /// onlyOperatingMultisig on the new implementations, or a tightening.
     function postUpgradeMultisigBatch() public view returns (Batch memory b) {
+        address[] memory par = stEthParDepositors();
         CustomStEthFee[] memory fees = customStEthFees();
-        b = _newBatch("Post-upgrade operating multisig", ETHERFI_OPERATING_ADMIN, address(0), 0, bytes32(0), 2 + fees.length);
+        b = _newBatch("Post-upgrade operating multisig", ETHERFI_OPERATING_ADMIN, address(0), 0, bytes32(0), 2 + par.length + fees.length);
         uint256 n;
         n = _push(b, n, LIQUIFIER, abi.encodeCall(Liquifier.updateQuoteStEthWithCurve, (QUOTE_STETH_WITH_CURVE)));
         n = _push(
             b, n, ETHERFI_ADMIN, abi.encodeCall(EtherFiAdmin.updateMaxValidatorFundingAmountPerDay, (VALIDATOR_FUNDING_CAP_PER_DAY))
         );
-        uint256 defaultFee = _defaultStEthExitFeeBps();
+        // #519, #524: 1:1 stETH depositors.
+        for (uint256 i = 0; i < par.length; i++) {
+            n = _push(b, n, LIQUIFIER, abi.encodeCall(Liquifier.setStEthParDepositor, (par[i], true)));
+        }
+        // #518, #524: custom stETH exit fees.
         for (uint256 i = 0; i < fees.length; i++) {
-            if (fees[i].feeInBps >= defaultFee) {
-                n = _push(
-                    b, n, ETHERFI_REDEMPTION_MANAGER, abi.encodeCall(EtherFiRedemptionManager.setCustomStEthFee, (fees[i].account, fees[i].feeInBps))
-                );
-            }
+            n = _push(
+                b, n, ETHERFI_REDEMPTION_MANAGER, abi.encodeCall(EtherFiRedemptionManager.setCustomStEthFee, (fees[i].account, fees[i].feeInBps))
+            );
         }
         _shrink(b, n);
     }
@@ -289,10 +275,6 @@ contract StakeIncidentResponseTransactions is StakeIncidentResponseParams {
     function liquidReferBatch(address[21] memory impls) public pure returns (Batch memory b) {
         b = _newBatch("LiquidRefer owner upgrade", LIQUID_REFER_OWNER, address(0), 0, bytes32(0), 1);
         _push(b, 0, LIQUID_REFER, abi.encodeCall(UUPSUpgradeable.upgradeTo, (impls[uint256(Impl.LIQUID_REFER_IMPL)])));
-    }
-
-    function _defaultStEthExitFeeBps() internal view returns (uint256 fee) {
-        (, , fee,) = EtherFiRedemptionManager(payable(ETHERFI_REDEMPTION_MANAGER)).tokenToRedemptionInfo(STETH);
     }
 
     // =====================================================================================

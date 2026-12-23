@@ -59,7 +59,7 @@ abstract contract StakeIncidentResponseParams is Utils {
     /// Release commit. Seeds the CREATE2 salt of every implementation and the timelock batch
     /// salts. Assumed: head of PR #509 when these scripts were written. Set it to the commit that
     /// is actually deployed.
-    bytes20 internal constant RELEASE_COMMIT = bytes20(hex"341e74c8593a25327ef65cda9201aad719fa6935");
+    bytes20 internal constant RELEASE_COMMIT = bytes20(hex"c3cd55dca01cc7d1c922c83a593eb37a46323da0");
 
     /// On-call Safe (3 of 8, checked on-chain 2026-12-23) that becomes a SUPER_GUARDIAN_ROLE holder:
     /// indefinite pause, unpause, unpauseUntil and blacklist management on every upgraded contract.
@@ -102,8 +102,8 @@ abstract contract StakeIncidentResponseParams is Utils {
     bool internal constant QUOTE_STETH_WITH_CURVE = true;
 
     /// Liquifier.setStEthParDepositor(account, true) for each entry: 1:1 stETH deposits (#519).
-    /// Adding is loosening, so these ride the operating timelock batch. Assumed empty: partners
-    /// are added later. Whitelist only addresses that deposit for themselves.
+    /// Operating multisig (#524), in the post-upgrade multisig batch. Empty until BD sends the
+    /// list. Whitelist only addresses that deposit for themselves.
     function stEthParDepositors() internal pure virtual returns (address[] memory list) {
         list = new address[](0);
     }
@@ -114,8 +114,7 @@ abstract contract StakeIncidentResponseParams is Utils {
     }
 
     /// EtherFiRedemptionManager.setCustomStEthFee(account, feeInBps) for each entry (#512, #518).
-    /// A fee below the live default stETH exit fee goes in the operating timelock batch; equal or
-    /// higher goes to the operating multisig. Assumed empty.
+    /// Operating multisig (#524), in the post-upgrade multisig batch. Empty until BD sends the list.
     function customStEthFees() internal pure virtual returns (CustomStEthFee[] memory list) {
         list = new CustomStEthFee[](0);
     }

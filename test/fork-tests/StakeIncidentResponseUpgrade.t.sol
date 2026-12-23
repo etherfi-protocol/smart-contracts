@@ -27,8 +27,7 @@ interface IPendingWithdrawals {
 /// @notice Runs the stake incident-response rollout end to end on a mainnet fork, through the
 ///         exact code in script/upgrades/stake-incident-response: Deploy.deployAll, then
 ///         Transactions.buildPlan and rehearse (schedule both timelocks, wait the live delay,
-///         pre-upgrade multisig, upgrade batch, operating batch, post-upgrade multisig,
-///         LiquidRefer owner upgrade). Then checks the end state and smoke-tests
+///         upgrade batch, operating batch, post-upgrade multisig, LiquidRefer owner upgrade). Then checks the end state and smoke-tests
 ///         user and guardian flows on the upgraded contracts.
 /// Requires MAINNET_RPC_URL. Forks the latest block.
 /// @dev Inherits the script (instead of deploying it with `new`) because the script embeds the
@@ -52,6 +51,19 @@ contract StakeIncidentResponseUpgradeForkTest is Test, StakeIncidentResponseTran
         impls = deployAll();
         verifyImplementations(impls);
         rehearse(buildPlan(impls, onCallSafe));
+    }
+
+    /// Sample whitelist entries (the real lists are empty until BD sends them), so the rehearsal
+    /// proves the post-upgrade multisig can add both and verifyEndState checks them.
+    function stEthParDepositors() internal pure override returns (address[] memory list) {
+        list = new address[](1);
+        list[0] = address(0xBD01);
+    }
+
+    function customStEthFees() internal pure override returns (CustomStEthFee[] memory list) {
+        list = new CustomStEthFee[](2);
+        list[0] = CustomStEthFee(address(0xBD02), 0);
+        list[1] = CustomStEthFee(address(0xBD03), 100);
     }
 
     // ---------------------------------------------------------------- end state
