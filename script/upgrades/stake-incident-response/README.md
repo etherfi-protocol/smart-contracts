@@ -78,8 +78,6 @@ All live in the PARAMETERS section of `Params.s.sol`. Live values read on 2026-1
 |---|---|---|---|
 | `RELEASE_COMMIT` | `341e74c8` (head of #509) | n/a | Salts only |
 | `ON_CALL_SAFE` | `0x31430A3C3023007A6ecbc1eD22C9A53173619BE4` (3 of 8) | n/a | Upgrade timelock (`grantRole`) |
-| `REVOKE_EXEC_GUARDIAN_SUPER_GUARDIAN` | `true` | exec guardian (1 of 6) holds it | Upgrade timelock (`revokeRole`) |
-| `REVOKE_OPERATING_MULTISIG_SUPER_GUARDIAN` | `false` | operating multisig holds it | Upgrade timelock (`revokeRole`) |
 | `SEPARATE_LIQUIFIER_RECOVERY_BATCH` | `false` | n/a | Upgrade timelock |
 | `ORACLE_PAUSE_UNTIL_DURATION` | 1 day | 0 (no timed pause yet) | Operating timelock |
 | consensus version | live + 1, read when built | 1 | Operating timelock |
@@ -90,4 +88,4 @@ All live in the PARAMETERS section of `Params.s.sol`. Live values read on 2026-1
 
 ## Role holders
 
-`RoleRegistry.owner()` is the upgrade timelock, so only that batch can grant or revoke roles. `SUPER_GUARDIAN_ROLE` today: the operating multisig (4 of 7) and the exec guardian Safe (1 of 6). After the batch with defaults: the operating multisig and the on-call Safe. The exec guardian keeps `GUARDIAN_ROLE` (timed pauses). The full holder list is recorded in `Params.s.sol`.
+`RoleRegistry.owner()` is the upgrade timelock, so only that batch can grant or revoke roles. `SUPER_GUARDIAN_ROLE` today: the operating multisig (4 of 7) and the exec guardian Safe (1 of 6). After the batch: the operating multisig and the on-call Safe. The exec guardian keeps `GUARDIAN_ROLE` (timed pauses). The full holder list is recorded in `Params.s.sol`.

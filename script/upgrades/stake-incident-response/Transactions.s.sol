@@ -163,12 +163,7 @@ contract StakeIncidentResponseTransactions is StakeIncidentResponseParams {
 
         // Role changes first (#503 rollout step 1).
         n = _push(b, n, ROLE_REGISTRY, abi.encodeCall(RoleRegistry.grantRole, (SUPER_GUARDIAN_ROLE, onCallSafe)));
-        if (REVOKE_EXEC_GUARDIAN_SUPER_GUARDIAN) {
-            n = _push(b, n, ROLE_REGISTRY, abi.encodeCall(RoleRegistry.revokeRole, (SUPER_GUARDIAN_ROLE, EXEC_GUARDIAN_SAFE)));
-        }
-        if (REVOKE_OPERATING_MULTISIG_SUPER_GUARDIAN) {
-            n = _push(b, n, ROLE_REGISTRY, abi.encodeCall(RoleRegistry.revokeRole, (SUPER_GUARDIAN_ROLE, ETHERFI_OPERATING_ADMIN)));
-        }
+        n = _push(b, n, ROLE_REGISTRY, abi.encodeCall(RoleRegistry.revokeRole, (SUPER_GUARDIAN_ROLE, EXEC_GUARDIAN_SAFE)));
 
         // Every plain upgradeTo. Blacklister is first and shares the batch with eETH and weETH,
         // whose seizeBlacklistedFunds calls Blacklister.isBlacklisted. LiquidityPool and
@@ -354,14 +349,6 @@ contract StakeIncidentResponseTransactions is StakeIncidentResponseParams {
 
         RoleRegistry rr = RoleRegistry(ROLE_REGISTRY);
         require(rr.hasRole(SUPER_GUARDIAN_ROLE, onCallSafe), "on-call Safe is not a super guardian");
-        require(
-            rr.hasRole(SUPER_GUARDIAN_ROLE, EXEC_GUARDIAN_SAFE) != REVOKE_EXEC_GUARDIAN_SUPER_GUARDIAN,
-            "exec guardian super guardian state"
-        );
-        require(
-            rr.hasRole(SUPER_GUARDIAN_ROLE, ETHERFI_OPERATING_ADMIN) != REVOKE_OPERATING_MULTISIG_SUPER_GUARDIAN,
-            "operating multisig super guardian state"
-        );
 
         EtherFiOracle oracle = EtherFiOracle(ETHERFI_ORACLE);
         require(oracle.pauseUntilDuration() == ORACLE_PAUSE_UNTIL_DURATION, "oracle pauseUntilDuration");

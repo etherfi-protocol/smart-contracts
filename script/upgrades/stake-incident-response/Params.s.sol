@@ -65,15 +65,6 @@ abstract contract StakeIncidentResponseParams is Utils {
     /// indefinite pause, unpause, unpauseUntil and blacklist management on every upgraded contract.
     address internal constant ON_CALL_SAFE = 0x31430A3C3023007A6ecbc1eD22C9A53173619BE4;
 
-    /// Remove the 1-of-6 exec guardian Safe from SUPER_GUARDIAN_ROLE in the upgrade batch (#503
-    /// rollout step 1). It keeps GUARDIAN_ROLE (timed pauses only).
-    bool internal constant REVOKE_EXEC_GUARDIAN_SUPER_GUARDIAN = true;
-
-    /// Also remove the operating multisig (4 of 7) from SUPER_GUARDIAN_ROLE. Assumed false: it
-    /// stays a second super guardian, so pausing and unpausing never depend on one Safe. Set to
-    /// true if the on-call Safe must be the only super guardian.
-    bool internal constant REVOKE_OPERATING_MULTISIG_SUPER_GUARDIAN = false;
-
     /// Run the Liquifier stuck-withdrawal recovery (#508) in its own upgrade-timelock batch
     /// instead of inside the main upgrade batch. Assumed false (one batch, as #503 lists it). If
     /// any of the 32 withdrawals fails at execution (for example a frozen cbETH staker), the
