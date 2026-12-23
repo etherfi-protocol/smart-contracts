@@ -2889,10 +2889,68 @@ contract EtherFiOracleTest is TestSetup {
         etherFiAdminInstance.executeValidatorApprovalTask(reportHash, report.validatorsToApprove, report.validatorFundingAmounts, pubKeys);
     }
 
-    function test_updateMaxValidatorFundingAmountPerDay_onlyOperatingMultisig() public {
-        vm.prank(makeAddr("notTheMultisig"));
+    /// One account per role, so each direction of a cap change is tested on its own.
+    function _fundingCapRoleHolders() internal returns (address multisig, address timelock) {
+        multisig = makeAddr("fundingCapMultisig");
+        timelock = makeAddr("fundingCapTimelock");
+        vm.startPrank(roleRegistryInstance.owner());
+        roleRegistryInstance.grantRole(roleRegistryInstance.OPERATION_MULTISIG_ROLE(), multisig);
+        roleRegistryInstance.grantRole(roleRegistryInstance.OPERATION_TIMELOCK_ROLE(), timelock);
+        vm.stopPrank();
+    }
+
+    function test_updateMaxValidatorFundingAmountPerDay_multisigLowers_timelockRaises() public {
+        (address multisig, address timelock) = _fundingCapRoleHolders();
+        uint256 cap = etherFiAdminInstance.maxValidatorFundingAmountPerDay();
+
+        vm.prank(multisig);
+        etherFiAdminInstance.updateMaxValidatorFundingAmountPerDay(cap - 1);
+        assertEq(etherFiAdminInstance.maxValidatorFundingAmountPerDay(), cap - 1);
+
+        vm.prank(multisig);
+        etherFiAdminInstance.updateMaxValidatorFundingAmountPerDay(0);
+        assertEq(etherFiAdminInstance.maxValidatorFundingAmountPerDay(), 0);
+
+        vm.prank(timelock);
+        etherFiAdminInstance.updateMaxValidatorFundingAmountPerDay(cap);
+        assertEq(etherFiAdminInstance.maxValidatorFundingAmountPerDay(), cap);
+    }
+
+    function test_updateMaxValidatorFundingAmountPerDay_wrongRoleForDirectionReverts() public {
+        (address multisig, address timelock) = _fundingCapRoleHolders();
+        uint256 cap = etherFiAdminInstance.maxValidatorFundingAmountPerDay();
+
+        vm.prank(multisig);
+        vm.expectRevert(RoleRegistry.OnlyOperatingTimelock.selector);
+        etherFiAdminInstance.updateMaxValidatorFundingAmountPerDay(cap + 1);
+
+        vm.prank(timelock);
         vm.expectRevert(RoleRegistry.OnlyOperatingMultisig.selector);
-        etherFiAdminInstance.updateMaxValidatorFundingAmountPerDay(1 ether);
+        etherFiAdminInstance.updateMaxValidatorFundingAmountPerDay(cap - 1);
+
+        assertEq(etherFiAdminInstance.maxValidatorFundingAmountPerDay(), cap);
+    }
+
+    /// After an incident cut to 0, the multisig can't switch funding back on by itself.
+    function test_updateMaxValidatorFundingAmountPerDay_multisigCannotRaiseFromZero() public {
+        (address multisig,) = _fundingCapRoleHolders();
+        vm.startPrank(multisig);
+        etherFiAdminInstance.updateMaxValidatorFundingAmountPerDay(0);
+        vm.expectRevert(RoleRegistry.OnlyOperatingTimelock.selector);
+        etherFiAdminInstance.updateMaxValidatorFundingAmountPerDay(1);
+        vm.stopPrank();
+    }
+
+    function test_updateMaxValidatorFundingAmountPerDay_sameValueIsMultisig() public {
+        (address multisig, address timelock) = _fundingCapRoleHolders();
+        uint256 cap = etherFiAdminInstance.maxValidatorFundingAmountPerDay();
+
+        vm.prank(timelock);
+        vm.expectRevert(RoleRegistry.OnlyOperatingMultisig.selector);
+        etherFiAdminInstance.updateMaxValidatorFundingAmountPerDay(cap);
+
+        vm.prank(multisig);
+        etherFiAdminInstance.updateMaxValidatorFundingAmountPerDay(cap);
     }
 
     function test_updateMaxValidatorFundingAmountPerDay_acceptsZeroAndLargeValuesAndEmits() public {

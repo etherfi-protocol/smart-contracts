@@ -99,8 +99,6 @@ contract ValidatorFundingUpgradeTest is Test {
 
         this._execute(upgrade.OPERATING_TIMELOCK(), upgrade.operatingBatch());
         assertEq(oracle.consensusVersion(), versionBefore + 1, "operating batch bumps the version once");
-        assertEq(admin.maxValidatorFundingAmountPerDay(), 0, "the timelock batch leaves the cap alone");
-        this._execute(multisig, upgrade.multisigBatch());
         assertEq(admin.maxValidatorFundingAmountPerDay(), upgrade.VALIDATOR_FUNDING_CAP_PER_DAY());
         vm.prank(multisig);
         oracle.unpause();
