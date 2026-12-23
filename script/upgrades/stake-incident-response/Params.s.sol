@@ -57,9 +57,9 @@ abstract contract StakeIncidentResponseParams is Utils {
     // end. Review each one before deploying. README.md has the same list as a table.
 
     /// Release commit. Seeds the CREATE2 salt of every implementation and the timelock batch
-    /// salts. Assumed: head of PR #509 when these scripts were written. Set it to the commit that
-    /// is actually deployed.
-    bytes20 internal constant RELEASE_COMMIT = bytes20(hex"c3cd55dca01cc7d1c922c83a593eb37a46323da0");
+    /// salts. Assumed: the merge of PR #509 into governance/remove-pauser-cooldown. Set it to the
+    /// commit that is actually deployed.
+    bytes20 internal constant RELEASE_COMMIT = bytes20(hex"656fd5b4e9b8c8e7823901f41f5cd8c44dc1c60d");
 
     /// On-call Safe (3 of 8, checked on-chain 2026-12-23) that becomes a SUPER_GUARDIAN_ROLE holder:
     /// indefinite pause, unpause, unpauseUntil and blacklist management on every upgraded contract.
@@ -92,8 +92,9 @@ abstract contract StakeIncidentResponseParams is Utils {
     }
 
 
-    /// EtherFiAdmin.updateMaxValidatorFundingAmountPerDay (operating multisig, #509). It is 0
-    /// after the upgrade, which only means the oracle funds no validators. Assumed 20,000 ETH,
+    /// EtherFiAdmin.updateMaxValidatorFundingAmountPerDay (operating timelock to raise, operating
+    /// multisig to lower, #509). It is 0 after the upgrade, which only means the oracle funds no
+    /// validators. Assumed 20,000 ETH,
     /// the placeholder in script/upgrades/validator-funding/ValidatorFundingUpgrade.s.sol. The
     /// production cap is a decision for the protocol owners.
     uint256 internal constant VALIDATOR_FUNDING_CAP_PER_DAY = 20_000 ether;

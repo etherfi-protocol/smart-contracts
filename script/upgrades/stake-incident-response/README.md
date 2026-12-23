@@ -60,8 +60,8 @@ Not upgraded, because their compiled bytecode is identical to master: RoleRegist
 4. **Wait** for the upgrade timelock delay.
 5. **Shut down the oracle nodes.** Right before executing: make sure the last report that reached consensus has been executed (or that none is pending), confirm there are no pending validator approval tasks, then stop every committee node. A report or task left in flight across the upgrade can never execute or be cleared, because #509 changes the report and task hashes. The oracle contract is not paused.
 6. **Execute the upgrade.** `ETHERFI_UPGRADE_ADMIN` signs `upgrade_execute.json` (and `liquifier_recovery_execute.json` if separate). Rerun the fork test first: if any of the 32 stuck withdrawals fails (for example a frozen cbETH staker), the batch reverts.
-7. **Execute the operating batch.** `ETHERFI_OPERATING_ADMIN` signs `ops_execute.json`. It must run after step 6: the live oracle has no `setPauseUntilDuration`.
-8. **Post-upgrade multisig.** `ETHERFI_OPERATING_ADMIN` signs `post_upgrade_multisig.json`: Curve quoting on, validator funding cap, custom stETH fees at or above the default.
+7. **Execute the operating batch.** `ETHERFI_OPERATING_ADMIN` signs `ops_execute.json`: pause durations, consensus version, validator funding cap. It must run after step 6: the live oracle has no `setPauseUntilDuration`.
+8. **Post-upgrade multisig.** `ETHERFI_OPERATING_ADMIN` signs `post_upgrade_multisig.json`: Curve quoting on, then any par depositors and custom stETH fees.
 9. **LiquidRefer.** The LiquidRefer owner Safe signs `liquid_refer_upgrade.json`. It can run any time after the deploy.
 10. **Start the oracle nodes on etherfi-oracle-node #396** on every committee node.
 11. **Post-upgrade checks.** Read each proxy's ERC1967 slot against `deployments.json`, `roleHolders(SUPER_GUARDIAN_ROLE)`, each `pauseUntilDuration()`, `EtherFiOracle.consensusVersion()`, `EtherFiAdmin.maxValidatorFundingAmountPerDay()`, `Liquifier.quoteStEthWithCurve()`, and that the 32 withdrawal roots are no longer pending. The first new-format oracle report should execute.
@@ -76,12 +76,12 @@ All live in the PARAMETERS section of `Params.s.sol`. Live values read on 2026-1
 
 | Parameter | Assumed value | Live today | Applied by |
 |---|---|---|---|
-| `RELEASE_COMMIT` | `341e74c8` (head of #509) | n/a | Salts only |
+| `RELEASE_COMMIT` | `656fd5b4` (merge of #509 into `governance/remove-pauser-cooldown`) | n/a | Salts only |
 | `ON_CALL_SAFE` | `0x31430A3C3023007A6ecbc1eD22C9A53173619BE4` (3 of 8) | n/a | Upgrade timelock (`grantRole`) |
 | `SEPARATE_LIQUIFIER_RECOVERY_BATCH` | `false` | n/a | Upgrade timelock |
 | `PAUSE_UNTIL_DURATION` | 8 hours on 11 proxies: EtherFiOracle, LiquidityPool, Liquifier, EtherFiRestaker, CumulativeMerkleRewardsDistributor, WithdrawRequestNFT, EtherFiRedemptionManager, PriorityWithdrawalQueue, WeETHWithdrawAdapter, AuctionManager, EtherFiNodesManager (eETH, weETH already 8 hours) | oracle 0; others 1 or 2 days | Operating timelock |
 | consensus version | live + 1, read when built | 1 | Operating timelock |
-| `VALIDATOR_FUNDING_CAP_PER_DAY` | 20,000 ETH | not present (0 after upgrade) | Operating multisig |
+| `VALIDATOR_FUNDING_CAP_PER_DAY` | 20,000 ETH | not present (0 after upgrade) | Operating timelock (raising the cap) |
 | `QUOTE_STETH_WITH_CURVE` | `true` | `false` | Operating multisig |
 | `stEthParDepositors()` | empty, pending BD | n/a | Operating multisig (post-upgrade batch) |
 | `customStEthFees()` | empty, pending BD | n/a | Operating multisig (post-upgrade batch) |

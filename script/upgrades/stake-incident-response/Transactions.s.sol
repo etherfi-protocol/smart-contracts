@@ -36,8 +36,8 @@ interface IDelegationManagerPending {
  *    | liquifier_recovery_schedule.json      | ETHERFI_UPGRADE_ADMIN               | only if SEPARATE_LIQUIFIER_RECOVERY_BATCH
  *  3 | upgrade_execute.json                  | ETHERFI_UPGRADE_ADMIN               | role changes, every upgradeTo, Liquifier recovery
  *    | liquifier_recovery_execute.json       | ETHERFI_UPGRADE_ADMIN               | only if SEPARATE_LIQUIFIER_RECOVERY_BATCH
- *  4 | ops_execute.json                      | ETHERFI_OPERATING_ADMIN             | oracle pause duration, consensus version + 1, ...
- *  5 | post_upgrade_multisig.json            | ETHERFI_OPERATING_ADMIN             | Curve quoting on, validator funding cap, ...
+ *  4 | ops_execute.json                      | ETHERFI_OPERATING_ADMIN             | pause durations, consensus version + 1, validator funding cap
+ *  5 | post_upgrade_multisig.json            | ETHERFI_OPERATING_ADMIN             | Curve quoting on, par depositors, custom stETH fees
  *  6 | liquid_refer_upgrade.json             | LIQUID_REFER_OWNER (4/7)            | LiquidRefer.upgradeTo (live impl is owner-gated)
  *
  * The operating batch can only execute after the upgrade batch: it calls
@@ -220,8 +220,9 @@ contract StakeIncidentResponseTransactions is StakeIncidentResponseParams {
         }
     }
 
-    /// (c) OPERATING_TIMELOCK batch. Every call is onlyOperatingTimelock (setPauseUntilDuration,
-    /// setConsensusVersion). Built from live state: rebuild it right before proposing.
+    /// (c) OPERATING_TIMELOCK batch. setPauseUntilDuration and setConsensusVersion are
+    /// onlyOperatingTimelock; the funding cap is a raise, which also needs the timelock. Built
+    /// from live state: rebuild it right before proposing.
     function operatingTimelockBatch() public view returns (Batch memory b) {
         b = _newBatch(
             "Operating timelock batch",
@@ -229,7 +230,7 @@ contract StakeIncidentResponseTransactions is StakeIncidentResponseParams {
             OPERATING_TIMELOCK,
             TimelockController(payable(OPERATING_TIMELOCK)).getMinDelay(),
             OPERATING_BATCH_SALT,
-            12
+            13
         );
         uint256 n;
 
@@ -243,20 +244,22 @@ contract StakeIncidentResponseTransactions is StakeIncidentResponseParams {
         // #509: reports from nodes still on the old layout must never count.
         uint32 nextVersion = EtherFiOracle(ETHERFI_ORACLE).consensusVersion() + 1;
         n = _push(b, n, ETHERFI_ORACLE, abi.encodeCall(EtherFiOracle.setConsensusVersion, (nextVersion)));
+
+        // #509: the cap is 0 after the upgrade, and raising it needs the operating timelock.
+        n = _push(
+            b, n, ETHERFI_ADMIN, abi.encodeCall(EtherFiAdmin.updateMaxValidatorFundingAmountPerDay, (VALIDATOR_FUNDING_CAP_PER_DAY))
+        );
         _shrink(b, n);
     }
 
     /// (d) Operating multisig, instant, after both timelock batches. Each call is
-    /// onlyOperatingMultisig on the new implementations, or a tightening.
+    /// onlyOperatingMultisig on the new implementations.
     function postUpgradeMultisigBatch() public view returns (Batch memory b) {
         address[] memory par = stEthParDepositors();
         CustomStEthFee[] memory fees = customStEthFees();
-        b = _newBatch("Post-upgrade operating multisig", ETHERFI_OPERATING_ADMIN, address(0), 0, bytes32(0), 2 + par.length + fees.length);
+        b = _newBatch("Post-upgrade operating multisig", ETHERFI_OPERATING_ADMIN, address(0), 0, bytes32(0), 1 + par.length + fees.length);
         uint256 n;
         n = _push(b, n, LIQUIFIER, abi.encodeCall(Liquifier.updateQuoteStEthWithCurve, (QUOTE_STETH_WITH_CURVE)));
-        n = _push(
-            b, n, ETHERFI_ADMIN, abi.encodeCall(EtherFiAdmin.updateMaxValidatorFundingAmountPerDay, (VALIDATOR_FUNDING_CAP_PER_DAY))
-        );
         // #519, #524: 1:1 stETH depositors.
         for (uint256 i = 0; i < par.length; i++) {
             n = _push(b, n, LIQUIFIER, abi.encodeCall(Liquifier.setStEthParDepositor, (par[i], true)));
