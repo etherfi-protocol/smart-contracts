@@ -34,17 +34,6 @@ contract DeployStakeIncidentResponse is StakeIncidentResponseParams {
         writeDeployments(impls);
     }
 
-    /// Deploys (or reuses) every implementation. Public so the fork test runs the same code path.
-    function deployAll() public returns (address[21] memory impls) {
-        for (uint256 i = 0; i < IMPL_COUNT; i++) {
-            Impl id = Impl(i);
-            bytes memory code = initCode(id);
-            impls[i] = deploy(implName(id), "", code, DEPLOY_SALT, false, FACTORY);
-            require(impls[i].code.length > 0, string.concat("no code at ", implName(id)));
-            console2.log(string.concat(implName(id), " impl:"), impls[i]);
-        }
-    }
-
     function writeDeployments(address[21] memory impls) public {
         string memory key = "deployments";
         string memory json;

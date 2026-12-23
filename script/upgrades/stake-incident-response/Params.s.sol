@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.27;
 
+import {console2} from "forge-std/console2.sol";
 import {Utils, ICreate2Factory} from "@scripts/utils/utils.sol";
 
 // core
@@ -628,6 +629,17 @@ abstract contract StakeIncidentResponseParams is Utils {
     /// CREATE2 address of `id` for this release, from the current build and live arguments.
     function predictedAddress(Impl id) public view returns (address) {
         return FACTORY.computeAddress(DEPLOY_SALT, initCode(id));
+    }
+
+    /// Deploys (or reuses) every implementation through the CREATE2 factory. Deploy.s.sol runs it
+    /// under broadcast; the fork test runs the same code.
+    function deployAll() public returns (address[21] memory impls) {
+        for (uint256 i = 0; i < IMPL_COUNT; i++) {
+            Impl id = Impl(i);
+            impls[i] = deploy(implName(id), "", initCode(id), DEPLOY_SALT, false, FACTORY);
+            require(impls[i].code.length > 0, string.concat("no code at ", implName(id)));
+            console2.log(string.concat(implName(id), " impl:"), impls[i]);
+        }
     }
 
     // =====================================================================================

@@ -6,7 +6,7 @@ import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {UUPSUpgradeable} from "@openzeppelin-upgradeable/contracts/proxy/utils/UUPSUpgradeable.sol";
 
 import {LiquidityPool} from "@etherfi/core/LiquidityPool.sol";
-import {EETH} from "@etherfi/core/EETH.sol";
+import {EETH as EETHToken} from "@etherfi/core/EETH.sol";
 import {Liquifier} from "@etherfi/deposits/Liquifier.sol";
 import {LiquidRefer} from "@etherfi/deposits/LiquidRefer.sol";
 import {RoleRegistry} from "@etherfi/governance/RoleRegistry.sol";
@@ -17,8 +17,6 @@ import {WithdrawRequestNFT} from "@etherfi/withdrawals/WithdrawRequestNFT.sol";
 import {IDelegationManager} from "@etherfi/interfaces/eigenlayer-interfaces/IDelegationManager.sol";
 import {StuckWithdrawals} from "@scripts/upgrades/liquifier-stuck-withdrawal-recovery/StuckWithdrawals.sol";
 
-import {StakeIncidentResponseParams} from "@scripts/upgrades/stake-incident-response/Params.s.sol";
-import {DeployStakeIncidentResponse} from "@scripts/upgrades/stake-incident-response/Deploy.s.sol";
 import {StakeIncidentResponseTransactions} from "@scripts/upgrades/stake-incident-response/Transactions.s.sol";
 
 interface IPendingWithdrawals {
@@ -32,9 +30,9 @@ interface IPendingWithdrawals {
 ///         LiquidRefer owner upgrade, oracle unpause). Then checks the end state and smoke-tests
 ///         user and guardian flows on the upgraded contracts.
 /// Requires MAINNET_RPC_URL. Forks the latest block.
-contract StakeIncidentResponseUpgradeForkTest is Test {
-    DeployStakeIncidentResponse internal deployer;
-    StakeIncidentResponseTransactions internal txs;
+/// @dev Inherits the script (instead of deploying it with `new`) because the script embeds the
+///      creation code of all 21 implementations and is too large to deploy inside a test.
+contract StakeIncidentResponseUpgradeForkTest is Test, StakeIncidentResponseTransactions {
     address[21] internal impls;
     address internal onCallSafe = makeAddr("onCallSafe");
     uint32 internal consensusVersionBefore;
@@ -47,29 +45,25 @@ contract StakeIncidentResponseUpgradeForkTest is Test {
 
     function setUp() public {
         vm.createSelectFork(vm.envString("MAINNET_RPC_URL"));
-        deployer = new DeployStakeIncidentResponse();
-        txs = new StakeIncidentResponseTransactions();
-
         _recordStuckWithdrawalPayouts();
-        consensusVersionBefore = EtherFiOracle(txs.ETHERFI_ORACLE()).consensusVersion();
+        consensusVersionBefore = EtherFiOracle(ETHERFI_ORACLE).consensusVersion();
 
-        impls = deployer.deployAll();
-        txs.verifyImplementations(impls);
-        StakeIncidentResponseTransactions.Plan memory plan = txs.buildPlan(impls, onCallSafe);
-        txs.rehearse(plan);
+        impls = deployAll();
+        verifyImplementations(impls);
+        rehearse(buildPlan(impls, onCallSafe));
     }
 
     // ---------------------------------------------------------------- end state
 
     function test_endState_matchesTransactionsScriptChecks() public view {
-        txs.verifyEndState(impls, onCallSafe, StakeIncidentResponseTransactions.Expected(consensusVersionBefore + 1));
+        verifyEndState(impls, onCallSafe, Expected(consensusVersionBefore + 1));
     }
 
     function test_everyProxyPointsAtItsNewImplementation() public view {
         for (uint256 i = 0; i < 21; i++) {
             if (i == uint256(_id("LiquifierStuckWithdrawalRecovery"))) continue;
-            address proxy = txs.proxyOf(_impl(i));
-            assertEq(_implementationOf(proxy), impls[i], txs.implName(_impl(i)));
+            address proxy = proxyOf(_impl(i));
+            assertEq(_implementationOf(proxy), impls[i], implName(_impl(i)));
         }
     }
 
@@ -77,32 +71,32 @@ contract StakeIncidentResponseUpgradeForkTest is Test {
         address lr = 0x1d536713E681B3679f6201f0aD0f83d79eff3ede;
         address newImpl = impls[uint256(_id("LiquidRefer"))];
         assertEq(_implementationOf(lr), newImpl, "LiquidRefer upgraded");
-        assertEq(LiquidRefer(lr).owner(), txs.ETHERFI_OPERATING_ADMIN(), "owner kept");
+        assertEq(LiquidRefer(lr).owner(), ETHERFI_OPERATING_ADMIN, "owner kept");
 
-        vm.prank(txs.ETHERFI_OPERATING_ADMIN());
+        vm.prank(ETHERFI_OPERATING_ADMIN);
         vm.expectRevert(RoleRegistry.OnlyUpgradeTimelock.selector);
         UUPSUpgradeable(lr).upgradeTo(newImpl);
 
-        vm.prank(txs.UPGRADE_TIMELOCK());
+        vm.prank(UPGRADE_TIMELOCK);
         UUPSUpgradeable(lr).upgradeTo(newImpl);
 
         // The owner keeps pause.
-        vm.prank(txs.ETHERFI_OPERATING_ADMIN());
+        vm.prank(ETHERFI_OPERATING_ADMIN);
         LiquidRefer(lr).pause();
     }
 
     function test_parametersAndRoles() public view {
-        EtherFiOracle oracle = EtherFiOracle(txs.ETHERFI_ORACLE());
+        EtherFiOracle oracle = EtherFiOracle(ETHERFI_ORACLE);
         assertEq(oracle.pauseUntilDuration(), 1 days, "oracle pauseUntilDuration");
         assertEq(oracle.consensusVersion(), consensusVersionBefore + 1, "consensus version bumped once");
         assertFalse(oracle.paused(), "oracle unpaused at the end");
-        assertEq(EtherFiAdmin(txs.ETHERFI_ADMIN()).maxValidatorFundingAmountPerDay(), 20_000 ether, "funding cap");
-        assertTrue(Liquifier(payable(txs.LIQUIFIER())).quoteStEthWithCurve(), "Curve quoting on");
+        assertEq(EtherFiAdmin(ETHERFI_ADMIN).maxValidatorFundingAmountPerDay(), 20_000 ether, "funding cap");
+        assertTrue(Liquifier(payable(LIQUIFIER)).quoteStEthWithCurve(), "Curve quoting on");
 
-        RoleRegistry rr = RoleRegistry(txs.ROLE_REGISTRY());
+        RoleRegistry rr = RoleRegistry(ROLE_REGISTRY);
         bytes32 sg = rr.SUPER_GUARDIAN_ROLE();
         assertTrue(rr.hasRole(sg, onCallSafe), "on-call Safe is super guardian");
-        assertTrue(rr.hasRole(sg, txs.ETHERFI_OPERATING_ADMIN()), "operating multisig stays super guardian");
+        assertTrue(rr.hasRole(sg, ETHERFI_OPERATING_ADMIN), "operating multisig stays super guardian");
         assertFalse(rr.hasRole(sg, 0x427989Bb12f4A390D11e7647d467DeA02b9d2eE3), "exec guardian removed from super guardian");
         assertTrue(
             rr.hasRole(rr.GUARDIAN_ROLE(), 0x427989Bb12f4A390D11e7647d467DeA02b9d2eE3), "exec guardian keeps guardian"
@@ -112,9 +106,9 @@ contract StakeIncidentResponseUpgradeForkTest is Test {
     // ---------------------------------------------------------------- smoke checks
 
     function test_smoke_depositAndRequestWithdraw() public {
-        LiquidityPool lp = LiquidityPool(payable(txs.LIQUIDITY_POOL()));
-        EETH eETH = EETH(txs.EETH());
-        WithdrawRequestNFT nft = WithdrawRequestNFT(payable(txs.WITHDRAW_REQUEST_NFT()));
+        LiquidityPool lp = LiquidityPool(payable(LIQUIDITY_POOL));
+        EETHToken eETH = EETHToken(EETH);
+        WithdrawRequestNFT nft = WithdrawRequestNFT(payable(WITHDRAW_REQUEST_NFT));
         address user = makeAddr("depositor");
         vm.deal(user, 10 ether);
 
@@ -130,9 +124,9 @@ contract StakeIncidentResponseUpgradeForkTest is Test {
     }
 
     function test_smoke_requestWithdrawBatchSplits() public {
-        LiquidityPool lp = LiquidityPool(payable(txs.LIQUIDITY_POOL()));
-        EETH eETH = EETH(txs.EETH());
-        WithdrawRequestNFT nft = WithdrawRequestNFT(payable(txs.WITHDRAW_REQUEST_NFT()));
+        LiquidityPool lp = LiquidityPool(payable(LIQUIDITY_POOL));
+        EETHToken eETH = EETHToken(EETH);
+        WithdrawRequestNFT nft = WithdrawRequestNFT(payable(WITHDRAW_REQUEST_NFT));
         uint256 max = lp.maxWithdrawAmount();
         uint256 amount = 2 * max + 5 ether;
         address user = makeAddr("batchWithdrawer");
@@ -155,9 +149,9 @@ contract StakeIncidentResponseUpgradeForkTest is Test {
     }
 
     function test_smoke_ethRedemption() public {
-        LiquidityPool lp = LiquidityPool(payable(txs.LIQUIDITY_POOL()));
-        EETH eETH = EETH(txs.EETH());
-        EtherFiRedemptionManager rm = EtherFiRedemptionManager(payable(txs.ETHERFI_REDEMPTION_MANAGER()));
+        LiquidityPool lp = LiquidityPool(payable(LIQUIDITY_POOL));
+        EETHToken eETH = EETHToken(EETH);
+        EtherFiRedemptionManager rm = EtherFiRedemptionManager(payable(ETHERFI_REDEMPTION_MANAGER));
         address eth = rm.ETH_ADDRESS();
 
         // Live instant liquidity sits below the low watermark; add enough to clear it.
@@ -180,7 +174,7 @@ contract StakeIncidentResponseUpgradeForkTest is Test {
     }
 
     function test_smoke_superGuardianPauses_execGuardianCannot() public {
-        LiquidityPool lp = LiquidityPool(payable(txs.LIQUIDITY_POOL()));
+        LiquidityPool lp = LiquidityPool(payable(LIQUIDITY_POOL));
 
         vm.prank(0x427989Bb12f4A390D11e7647d467DeA02b9d2eE3);
         vm.expectRevert(RoleRegistry.OnlySuperGuardian.selector);
@@ -201,7 +195,7 @@ contract StakeIncidentResponseUpgradeForkTest is Test {
         assertFalse(lp.paused(), "on-call Safe unpaused the pool");
 
         // The oracle's new timed pause, from the guardian, lasts the configured duration.
-        EtherFiOracle oracle = EtherFiOracle(txs.ETHERFI_ORACLE());
+        EtherFiOracle oracle = EtherFiOracle(ETHERFI_ORACLE);
         vm.prank(0x9AF1298993DC1f397973C62A5D47a284CF76844D);
         oracle.pauseUntil();
         assertEq(oracle.pausedUntil(), block.timestamp + 1 days, "oracle timed pause");
@@ -249,13 +243,13 @@ contract StakeIncidentResponseUpgradeForkTest is Test {
         return address(uint160(uint256(vm.load(proxy, 0x360894a13ba1a3210667c828492db98dca3e2076cc3735a920a3ca505d382bbc))));
     }
 
-    function _impl(uint256 i) internal pure returns (StakeIncidentResponseParams.Impl) {
-        return StakeIncidentResponseParams.Impl(i);
+    function _impl(uint256 i) internal pure returns (Impl) {
+        return Impl(i);
     }
 
-    function _id(string memory name) internal view returns (StakeIncidentResponseParams.Impl) {
+    function _id(string memory name) internal view returns (Impl) {
         for (uint256 i = 0; i < 21; i++) {
-            if (keccak256(bytes(txs.implName(_impl(i)))) == keccak256(bytes(name))) return _impl(i);
+            if (keccak256(bytes(implName(_impl(i)))) == keccak256(bytes(name))) return _impl(i);
         }
         revert("unknown implementation name");
     }
