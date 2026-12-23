@@ -71,10 +71,25 @@ abstract contract StakeIncidentResponseParams is Utils {
     /// whole batch it sits in reverts; true keeps that failure away from the main upgrade.
     bool internal constant SEPARATE_LIQUIFIER_RECOVERY_BATCH = false;
 
-    /// EtherFiOracle.setPauseUntilDuration (operating timelock). The oracle has no timed pause
-    /// before this upgrade, so its duration is 0 and a guardian pause would last the 8 hour
-    /// minimum. Assumed 1 day: covers one full report period.
-    uint256 internal constant ORACLE_PAUSE_UNTIL_DURATION = 1 days;
+    /// setPauseUntilDuration (operating timelock) on every PausableUntil proxy in
+    /// pauseUntilDurationProxies(). eETH and weETH are already at 8 hours, so they are left out.
+    uint256 internal constant PAUSE_UNTIL_DURATION = 8 hours;
+
+    function pauseUntilDurationProxies() internal pure returns (address[11] memory) {
+        return [
+            ETHERFI_ORACLE,
+            LIQUIDITY_POOL,
+            LIQUIFIER,
+            ETHERFI_RESTAKER,
+            CUMULATIVE_MERKLE_REWARDS_DISTRIBUTOR,
+            WITHDRAW_REQUEST_NFT,
+            ETHERFI_REDEMPTION_MANAGER,
+            PRIORITY_WITHDRAWAL_QUEUE,
+            WEETH_WITHDRAW_ADAPTER,
+            AUCTION_MANAGER,
+            ETHERFI_NODES_MANAGER
+        ];
+    }
 
 
     /// EtherFiAdmin.updateMaxValidatorFundingAmountPerDay (operating multisig, #509). It is 0

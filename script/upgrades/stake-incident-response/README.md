@@ -64,7 +64,7 @@ Not upgraded, because their compiled bytecode is identical to master: RoleRegist
 8. **Post-upgrade multisig.** `ETHERFI_OPERATING_ADMIN` signs `post_upgrade_multisig.json`: Curve quoting on, validator funding cap, custom stETH fees at or above the default.
 9. **LiquidRefer.** The LiquidRefer owner Safe signs `liquid_refer_upgrade.json`. It can run any time after the deploy.
 10. **Start the oracle nodes on etherfi-oracle-node #396** on every committee node.
-11. **Post-upgrade checks.** Read each proxy's ERC1967 slot against `deployments.json`, `roleHolders(SUPER_GUARDIAN_ROLE)`, `EtherFiOracle.pauseUntilDuration()` and `consensusVersion()`, `EtherFiAdmin.maxValidatorFundingAmountPerDay()`, `Liquifier.quoteStEthWithCurve()`, and that the 32 withdrawal roots are no longer pending. The first new-format oracle report should execute.
+11. **Post-upgrade checks.** Read each proxy's ERC1967 slot against `deployments.json`, `roleHolders(SUPER_GUARDIAN_ROLE)`, each `pauseUntilDuration()`, `EtherFiOracle.consensusVersion()`, `EtherFiAdmin.maxValidatorFundingAmountPerDay()`, `Liquifier.quoteStEthWithCurve()`, and that the 32 withdrawal roots are no longer pending. The first new-format oracle report should execute.
 
 The upgrade is done when step 11 passes and the oracle has executed one report on the new layout.
 
@@ -79,7 +79,7 @@ All live in the PARAMETERS section of `Params.s.sol`. Live values read on 2026-1
 | `RELEASE_COMMIT` | `341e74c8` (head of #509) | n/a | Salts only |
 | `ON_CALL_SAFE` | `0x31430A3C3023007A6ecbc1eD22C9A53173619BE4` (3 of 8) | n/a | Upgrade timelock (`grantRole`) |
 | `SEPARATE_LIQUIFIER_RECOVERY_BATCH` | `false` | n/a | Upgrade timelock |
-| `ORACLE_PAUSE_UNTIL_DURATION` | 1 day | 0 (no timed pause yet) | Operating timelock |
+| `PAUSE_UNTIL_DURATION` | 8 hours on 11 proxies: EtherFiOracle, LiquidityPool, Liquifier, EtherFiRestaker, CumulativeMerkleRewardsDistributor, WithdrawRequestNFT, EtherFiRedemptionManager, PriorityWithdrawalQueue, WeETHWithdrawAdapter, AuctionManager, EtherFiNodesManager (eETH, weETH already 8 hours) | oracle 0; others 1 or 2 days | Operating timelock |
 | consensus version | live + 1, read when built | 1 | Operating timelock |
 | `VALIDATOR_FUNDING_CAP_PER_DAY` | 20,000 ETH | not present (0 after upgrade) | Operating multisig |
 | `QUOTE_STETH_WITH_CURVE` | `true` | `false` | Operating multisig |

@@ -5,6 +5,7 @@ import "forge-std/Test.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {UUPSUpgradeable} from "@openzeppelin-upgradeable/contracts/proxy/utils/UUPSUpgradeable.sol";
 
+import {PausableUntil} from "@etherfi/governance/utils/PausableUntil.sol";
 import {LiquidityPool} from "@etherfi/core/LiquidityPool.sol";
 import {EETH as EETHToken} from "@etherfi/core/EETH.sol";
 import {Liquifier} from "@etherfi/deposits/Liquifier.sol";
@@ -87,7 +88,14 @@ contract StakeIncidentResponseUpgradeForkTest is Test, StakeIncidentResponseTran
 
     function test_parametersAndRoles() public view {
         EtherFiOracle oracle = EtherFiOracle(ETHERFI_ORACLE);
-        assertEq(oracle.pauseUntilDuration(), 1 days, "oracle pauseUntilDuration");
+        address[13] memory pausable = [
+            EETH, WEETH, ETHERFI_ORACLE, LIQUIDITY_POOL, LIQUIFIER, ETHERFI_RESTAKER, CUMULATIVE_MERKLE_REWARDS_DISTRIBUTOR,
+            WITHDRAW_REQUEST_NFT, ETHERFI_REDEMPTION_MANAGER, PRIORITY_WITHDRAWAL_QUEUE, WEETH_WITHDRAW_ADAPTER,
+            AUCTION_MANAGER, ETHERFI_NODES_MANAGER
+        ];
+        for (uint256 i = 0; i < pausable.length; i++) {
+            assertEq(PausableUntil(pausable[i]).pauseUntilDuration(), 8 hours, "pauseUntilDuration");
+        }
         assertEq(oracle.consensusVersion(), consensusVersionBefore + 1, "consensus version bumped once");
         assertFalse(oracle.paused(), "oracle never paused");
         assertEq(EtherFiAdmin(ETHERFI_ADMIN).maxValidatorFundingAmountPerDay(), 20_000 ether, "funding cap");
@@ -198,7 +206,7 @@ contract StakeIncidentResponseUpgradeForkTest is Test, StakeIncidentResponseTran
         EtherFiOracle oracle = EtherFiOracle(ETHERFI_ORACLE);
         vm.prank(0x9AF1298993DC1f397973C62A5D47a284CF76844D);
         oracle.pauseUntil();
-        assertEq(oracle.pausedUntil(), block.timestamp + 1 days, "oracle timed pause");
+        assertEq(oracle.pausedUntil(), block.timestamp + 8 hours, "oracle timed pause");
     }
 
     function test_stuckWithdrawalRecovery_paidStakers() public view {

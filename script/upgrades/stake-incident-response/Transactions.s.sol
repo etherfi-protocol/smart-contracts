@@ -232,13 +232,16 @@ contract StakeIncidentResponseTransactions is StakeIncidentResponseParams {
             OPERATING_TIMELOCK,
             TimelockController(payable(OPERATING_TIMELOCK)).getMinDelay(),
             OPERATING_BATCH_SALT,
-            2 + par.length + fees.length
+            12 + par.length + fees.length
         );
         uint256 n;
 
-        // Oracle timed pause duration (#503 change 3). The oracle has no PausableUntil before the
-        // upgrade, so this call also pins the batch after the upgrade batch.
-        n = _push(b, n, ETHERFI_ORACLE, abi.encodeCall(PausableUntil.setPauseUntilDuration, (ORACLE_PAUSE_UNTIL_DURATION)));
+        // Timed pause duration on every PausableUntil proxy but eETH and weETH. The oracle has no
+        // PausableUntil before the upgrade, so its call also pins the batch after the upgrade batch.
+        address[11] memory pausable = pauseUntilDurationProxies();
+        for (uint256 i = 0; i < pausable.length; i++) {
+            n = _push(b, n, pausable[i], abi.encodeCall(PausableUntil.setPauseUntilDuration, (PAUSE_UNTIL_DURATION)));
+        }
 
         // #509: reports from nodes still on the old layout must never count.
         uint32 nextVersion = EtherFiOracle(ETHERFI_ORACLE).consensusVersion() + 1;
@@ -350,8 +353,12 @@ contract StakeIncidentResponseTransactions is StakeIncidentResponseParams {
         RoleRegistry rr = RoleRegistry(ROLE_REGISTRY);
         require(rr.hasRole(SUPER_GUARDIAN_ROLE, onCallSafe), "on-call Safe is not a super guardian");
 
+        address[11] memory pausable = pauseUntilDurationProxies();
+        for (uint256 i = 0; i < pausable.length; i++) {
+            require(PausableUntil(pausable[i]).pauseUntilDuration() == PAUSE_UNTIL_DURATION, "pauseUntilDuration");
+        }
+
         EtherFiOracle oracle = EtherFiOracle(ETHERFI_ORACLE);
-        require(oracle.pauseUntilDuration() == ORACLE_PAUSE_UNTIL_DURATION, "oracle pauseUntilDuration");
         require(oracle.consensusVersion() == exp.consensusVersion, "oracle consensusVersion");
         require(!oracle.paused(), "oracle still paused");
         require(EtherFiAdmin(ETHERFI_ADMIN).maxValidatorFundingAmountPerDay() == VALIDATOR_FUNDING_CAP_PER_DAY, "funding cap");
