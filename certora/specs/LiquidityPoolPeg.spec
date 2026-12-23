@@ -59,16 +59,16 @@ methods {
 //   method completes without reverting  =>  totalValueInLp <= balance.
 //
 // Guarded write paths (each UNCONDITIONALLY reaches `_checkTotalValueInLp`,
-// call sites at lines 175/189/274/594/651/662):
+// call sites at lines 174/188/273/575/632/643):
 //   deposit() / deposit(address) / deposit(address,address) /
-//   depositToRecipient                    -> _deposit                -> 594
-//   withdraw(address,uint256)                                        -> 274
+//   depositToRecipient                    -> _deposit                -> 575
+//   withdraw(address,uint256)                                        -> 273
 //   addEthAmountLockedForWithdrawal / transferLockedEthForPriority
-//                                          -> _lockEth               -> 651
-//   batchCreateBeaconValidators / confirmAndFundBeaconValidators
-//                                          -> _accountForEthSentOut  -> 662
-//   initializeOnUpgradeV2()                                          -> 175
-//   receive()                                                        -> 189
+//                                          -> _lockEth               -> 632
+//   batchCreateBeaconValidators / fundValidators
+//                                          -> _accountForEthSentOut  -> 643
+//   initializeOnUpgradeV2()                                          -> 174
+//   receive()                                                        -> 188
 // `receive()` IS covered: CVL exposes the receive/fallback dispatch as the
 // parametric method with `f.isFallback == true`, so we include it in the filter
 // (rather than by selector, which a fallback has no distinct value for).
@@ -89,7 +89,7 @@ rule I8_lp_buffer_solvency_guarded(method f, env e, calldataarg args)
           || f.selector == sig:addEthAmountLockedForWithdrawal(uint128).selector
           || f.selector == sig:transferLockedEthForPriority(uint128).selector
           || f.selector == sig:batchCreateBeaconValidators(IStakingManager.DepositData[],uint256[],address).selector
-          || f.selector == sig:confirmAndFundBeaconValidators(IStakingManager.DepositData[],uint256).selector
+          || f.selector == sig:fundValidators(IStakingManager.ValidatorFunding[]).selector
           || f.selector == sig:initializeOnUpgradeV2().selector
     }
 {

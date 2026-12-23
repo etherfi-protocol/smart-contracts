@@ -306,7 +306,6 @@ contract DeploySecurityUpgrades is Script, SecurityUpgradesConstants, Utils {
                 ADMIN_MAX_VALIDATOR_TASK_BATCH_SIZE,
                 ADMIN_STALE_ORACLE_REPORT_BLOCK_WINDOW,
                 ADMIN_MAX_FINALIZED_WITHDRAWAL_AMOUNT_PER_DAY,
-                ADMIN_MAX_VALIDATORS_TO_APPROVE_PER_DAY,
                 ADMIN_MAX_REQUESTS_TO_FINALIZE_PER_REPORT
             );
             bytes memory bc = abi.encodePacked(type(EtherFiAdmin).creationCode, args);
@@ -489,7 +488,6 @@ contract DeploySecurityUpgrades is Script, SecurityUpgradesConstants, Utils {
         console2.log("ADMIN_MAX_VALIDATOR_TASK_BATCH_SIZE:      ", ADMIN_MAX_VALIDATOR_TASK_BATCH_SIZE);
         console2.log("ADMIN_STALE_ORACLE_REPORT_BLOCK_WINDOW:   ", ADMIN_STALE_ORACLE_REPORT_BLOCK_WINDOW);
         console2.log("ADMIN_MAX_FINALIZED_WITHDRAWAL_PER_DAY:   ", ADMIN_MAX_FINALIZED_WITHDRAWAL_AMOUNT_PER_DAY);
-        console2.log("ADMIN_MAX_VALIDATORS_TO_APPROVE_PER_DAY:  ", ADMIN_MAX_VALIDATORS_TO_APPROVE_PER_DAY);
         console2.log("ADMIN_MAX_REQUESTS_TO_FINALIZE_PER_REPORT:", ADMIN_MAX_REQUESTS_TO_FINALIZE_PER_REPORT);
         console2.log("");
         console2.log("ORACLE_MIN_QUORUM_SIZE:                   ", ORACLE_MIN_QUORUM_SIZE);

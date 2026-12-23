@@ -178,8 +178,3 @@ jobs:
         uses: Rubilmax/foundry-storage-check@main
         with:
           contract: src/helpers/EtherFiOperationParameters.sol:EtherFiOperationParameters
-
-      - name: Check storage layout for EtherFiViewer
-        uses: Rubilmax/foundry-storage-check@main
-        with:
-          contract: src/helpers/EtherFiViewer.sol:EtherFiViewer

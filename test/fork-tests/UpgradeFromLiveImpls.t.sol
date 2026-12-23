@@ -500,7 +500,7 @@ contract UpgradeFromLiveImplsTest is Test, Deployed {
         _p("LP.totalValueOutOfLp", t, "totalValueOutOfLp()");
         _p("LP.totalValueInLp", t, "totalValueInLp()");
         _p("LP.feeRecipient", t, "feeRecipient()");
-        _p("LP.validatorSizeWei", t, "validatorSizeWei()");
+        // validatorSizeWei() is removed by PR 509; UpgradeStorageIntegrity checks its old slot (225).
         _p("LP.maxWithdrawAmount", t, "maxWithdrawAmount()");
         _p("LP.minWithdrawAmount", t, "minWithdrawAmount()");
         _p("LP.escrowMigrationCompleted", t, "escrowMigrationCompleted()");
