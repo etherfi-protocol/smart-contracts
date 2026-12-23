@@ -288,6 +288,34 @@ contract LiquidityPool is Initializable, DeprecatedOZOwnable, UUPSUpgradeable, R
      * @notice request withdraw from pool and receive a WithdrawRequestNFT
      * @param recipient The address of the recipient
      * @param amount The amount of ETH to withdraw
+     * @return uint256 The requestId of the WithdrawRequestNFT
+     * @dev Transfers the amount of eETH from msg.senders account to the WithdrawRequestNFT contract & mints an NFT to the msg.sender
+     */
+    function requestWithdraw(address recipient, uint256 amount) public nonReentrant whenNotPaused nonBlacklisted returns (uint256) {
+        blacklister.nonBlacklisted(recipient);
+        if (amount == 0) revert InvalidWithdrawalAmount();
+        if (amount < minWithdrawAmount || amount > maxWithdrawAmount) revert InvalidWithdrawalAmount();
+        return _requestWithdrawEEth(recipient, amount);
+    }
+
+    /**
+     * @notice request withdraw from pool with signed permit data and receive a WithdrawRequestNFT
+     * @param _owner The address of the owner
+     * @param _amount The amount of ETH to withdraw
+     * @param _permit The permit data to approve transfer of eETH
+     * @return uint256 The requestId of the WithdrawRequestNFT
+     * @dev accepts PermitInput signed data to approve transfer of eETH (EIP-2612) so withdraw request can happen in 1 tx
+     */
+    function requestWithdrawWithPermit(address _owner, uint256 _amount, PermitInput calldata _permit) external returns (uint256)
+    {
+        try eETH.permit(msg.sender, address(this), _permit.value, _permit.deadline, _permit.v, _permit.r, _permit.s) {} catch {}
+        return requestWithdraw(_owner, _amount);
+    }
+
+    /**
+     * @notice request withdraw of any amount from pool and receive one WithdrawRequestNFT per chunk
+     * @param recipient The address of the recipient
+     * @param amount The amount of ETH to withdraw
      * @return requestIds The requestIds of the WithdrawRequestNFTs, in order
      * @dev Transfers the amount of eETH from msg.senders account to the WithdrawRequestNFT contract & mints NFTs to the recipient.
      *      An amount above maxWithdrawAmount is split into maxWithdrawAmount requests plus the remainder
@@ -295,8 +323,9 @@ contract LiquidityPool is Initializable, DeprecatedOZOwnable, UUPSUpgradeable, R
      *      A remainder below minWithdrawAmount is topped up to the minimum from the chunk before it
      *      (e.g. 1,000.00001 ETH becomes 999.99901 + 0.001). Every chunk is at least the minimum while
      *      maxWithdrawAmount >= 2 * minWithdrawAmount. A total below minWithdrawAmount reverts.
+     *      An amount up to maxWithdrawAmount creates a single request, the same as requestWithdraw.
      */
-    function requestWithdraw(address recipient, uint256 amount) public nonReentrant whenNotPaused nonBlacklisted returns (uint256[] memory requestIds) {
+    function requestWithdrawBatch(address recipient, uint256 amount) public nonReentrant whenNotPaused nonBlacklisted returns (uint256[] memory requestIds) {
         blacklister.nonBlacklisted(recipient);
         uint256 minAmount = minWithdrawAmount;
         if (amount == 0 || amount < minAmount) revert InvalidWithdrawalAmount();
@@ -305,26 +334,23 @@ contract LiquidityPool is Initializable, DeprecatedOZOwnable, UUPSUpgradeable, R
         for (uint256 i = 0; i < requestIds.length; i++) {
             uint256 chunk = amount;
             if (amount > chunkSize) chunk = amount - chunkSize < minAmount ? amount - minAmount : chunkSize;
-            uint256 share = sharesForAmount(chunk);
-            if (share == 0) revert InvalidShareAmount();
-
-            requestIds[i] = _requestWithdraw(recipient, chunk, share, SourceOfFunds.EETH);
+            requestIds[i] = _requestWithdrawEEth(recipient, chunk);
             amount -= chunk;
         }
     }
 
     /**
-     * @notice request withdraw from pool with signed permit data and receive WithdrawRequestNFTs
+     * @notice requestWithdrawBatch with signed permit data to approve the eETH transfer
      * @param _owner The address of the owner
      * @param _amount The amount of ETH to withdraw
      * @param _permit The permit data to approve transfer of eETH
      * @return uint256[] The requestIds of the WithdrawRequestNFTs, in order
-     * @dev accepts PermitInput signed data to approve transfer of eETH (EIP-2612) so withdraw request can happen in 1 tx
+     * @dev accepts PermitInput signed data to approve transfer of eETH (EIP-2612) so the batch request can happen in 1 tx
      */
-    function requestWithdrawWithPermit(address _owner, uint256 _amount, PermitInput calldata _permit) external returns (uint256[] memory)
+    function requestWithdrawBatchWithPermit(address _owner, uint256 _amount, PermitInput calldata _permit) external returns (uint256[] memory)
     {
         try eETH.permit(msg.sender, address(this), _permit.value, _permit.deadline, _permit.v, _permit.r, _permit.s) {} catch {}
-        return requestWithdraw(_owner, _amount);
+        return requestWithdrawBatch(_owner, _amount);
     }
 
 
@@ -574,7 +600,19 @@ contract LiquidityPool is Initializable, DeprecatedOZOwnable, UUPSUpgradeable, R
     }
 
     /**
-     * @notice Tail of requestWithdraw: moves `amount` eETH
+     * @notice Creates one eETH withdraw request for `amount`, already checked against the min / max
+     * @param recipient The address of the recipient
+     * @param amount The amount of eETH to move
+     * @return uint256 The requestId of the WithdrawRequestNFT
+     */
+    function _requestWithdrawEEth(address recipient, uint256 amount) internal returns (uint256) {
+        uint256 share = sharesForAmount(amount);
+        if (share == 0) revert InvalidShareAmount();
+        return _requestWithdraw(recipient, amount, share, SourceOfFunds.EETH);
+    }
+
+    /**
+     * @notice Tail of requestWithdraw / requestWithdrawBatch: moves `amount` eETH
      * @param recipient The address of the recipient
      * @param amount The amount of eETH to move
      * @param share The share of eETH to move

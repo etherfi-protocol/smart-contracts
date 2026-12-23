@@ -616,8 +616,8 @@ contract TestSetup is Test, ContractCodeChecker, DepositDataGeneration {
         vm.prank(roleRegistryInstance.owner());
         liquidityPoolInstance.upgradeTo(newLpImpl);
 
-        // The upgraded LP's requestWithdraw returns uint256[]; the live WeETHWithdrawAdapter still decodes a
-        // single uint256, so it is upgraded alongside the pool, as in the real batch. Done before the
+        // Upgrade WeETHWithdrawAdapter alongside the pool so fork tests can reach requestWithdrawBatch.
+        // The live adapter keeps working without it: requestWithdraw still returns a single uint256. Done before the
         // RoleRegistry swap: at older pinned blocks the live adapter authorizes through onlyProtocolUpgrader.
         address newWeEthWithdrawAdapterImpl = address(new WeETHWithdrawAdapter(
             address(weEthInstance),

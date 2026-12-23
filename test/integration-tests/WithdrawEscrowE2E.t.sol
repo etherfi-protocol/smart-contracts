@@ -257,7 +257,7 @@ contract WithdrawEscrowE2ETest is TestSetup {
 
         vm.startPrank(user);
         eETHInstance.approve(address(liquidityPoolInstance), withdrawAmt);
-        reqId = liquidityPoolInstance.requestWithdraw(user, withdrawAmt)[0];
+        reqId = liquidityPoolInstance.requestWithdraw(user, withdrawAmt);
         vm.stopPrank();
 
         // eETH transferred user → NFT (not burned); no LP accounting change

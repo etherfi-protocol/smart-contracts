@@ -2241,7 +2241,7 @@ contract EtherFiOracleTest is TestSetup {
         vm.prank(bob);
         eETHInstance.approve(address(liquidityPoolInstance), amount);
         vm.prank(bob);
-        return liquidityPoolInstance.requestWithdraw(bob, amount)[0];
+        return liquidityPoolInstance.requestWithdraw(bob, amount);
     }
 
     function _invalidateRequest(uint256 requestId) internal {
