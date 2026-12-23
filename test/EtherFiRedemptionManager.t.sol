@@ -2324,7 +2324,7 @@ contract EtherFiRedemptionManagerTest is TestSetup {
         roleRegistryInstance.grantRole(role, who);
     }
 
-    /// @dev Single-role callers, so each gating test proves which role a direction needs.
+    /// @dev Single-role callers, so each gating test proves the timelock alone cannot set or remove.
     function _customFeeAdmins() internal returns (address timelock, address multisig) {
         timelock = makeAddr("customFeeTimelock");
         multisig = makeAddr("customFeeMultisig");
@@ -2332,10 +2332,9 @@ contract EtherFiRedemptionManagerTest is TestSetup {
         _grantOperatingMultisig(multisig);
     }
 
-    /// @dev Sets `account`'s custom stETH fee through a caller holding both roles, so either direction passes.
+    /// @dev Sets `account`'s custom stETH fee through the operating multisig.
     function _setCustomStEthFee(address account, uint16 feeInBps) internal {
         address admin = makeAddr("customFeeAdmin");
-        _grantOperatingTimelock(admin);
         _grantOperatingMultisig(admin);
         vm.prank(admin);
         etherFiRedemptionManagerInstance.setCustomStEthFee(account, feeInBps);
@@ -2348,118 +2347,74 @@ contract EtherFiRedemptionManagerTest is TestSetup {
         etherFiRedemptionManagerInstance.setExitFeeBasisPoints(feeInBps, lidoToken);
     }
 
-    function test_setCustomStEthFee_lowerRequiresOperatingTimelock() public {
+    function test_setCustomStEthFee_lowerAndRaiseByOperatingMultisig() public {
         _setDefaultStEthFee(30);
-        (address timelock, address multisig) = _customFeeAdmins();
-
-        vm.prank(multisig);
-        vm.expectRevert(RoleRegistry.OnlyOperatingTimelock.selector);
-        etherFiRedemptionManagerInstance.setCustomStEthFee(user, 10);
+        (, address multisig) = _customFeeAdmins();
 
         vm.expectEmit(true, false, false, true);
         emit CustomStEthFeeUpdated(user, true, 10);
-        vm.prank(timelock);
+        vm.prank(multisig);
         etherFiRedemptionManagerInstance.setCustomStEthFee(user, 10);
         assertTrue(etherFiRedemptionManagerInstance.hasCustomStEthFee(user));
         assertEq(etherFiRedemptionManagerInstance.customStEthFeeInBps(user), 10);
-    }
 
-    function test_setCustomStEthFee_raiseRequiresOperatingMultisig() public {
-        _setDefaultStEthFee(30);
-        (address timelock, address multisig) = _customFeeAdmins();
-
-        vm.prank(timelock);
-        vm.expectRevert(RoleRegistry.OnlyOperatingMultisig.selector);
-        etherFiRedemptionManagerInstance.setCustomStEthFee(user, 50);
-
-        vm.expectEmit(true, false, false, true);
-        emit CustomStEthFeeUpdated(user, true, 50);
         vm.prank(multisig);
         etherFiRedemptionManagerInstance.setCustomStEthFee(user, 50);
-        assertTrue(etherFiRedemptionManagerInstance.hasCustomStEthFee(user));
         assertEq(etherFiRedemptionManagerInstance.customStEthFeeInBps(user), 50);
     }
 
-    function test_setCustomStEthFee_equalRequiresOperatingMultisig() public {
+    function test_setCustomStEthFee_timelockReverts() public {
         _setDefaultStEthFee(30);
-        (address timelock, address multisig) = _customFeeAdmins();
+        (address timelock,) = _customFeeAdmins();
 
         vm.prank(timelock);
         vm.expectRevert(RoleRegistry.OnlyOperatingMultisig.selector);
-        etherFiRedemptionManagerInstance.setCustomStEthFee(user, 30);
-
-        vm.prank(multisig);
-        etherFiRedemptionManagerInstance.setCustomStEthFee(user, 30);
-        assertTrue(etherFiRedemptionManagerInstance.hasCustomStEthFee(user));
-        assertEq(etherFiRedemptionManagerInstance.customStEthFeeInBps(user), 30);
-    }
-
-    /// @dev The gate compares against the caller's current custom fee, not the default: 50 -> 40 lowers
-    ///      the fee even though 40 is above the default of 30.
-    function test_setCustomStEthFee_lowerFromExistingCustomRequiresOperatingTimelock() public {
-        _setDefaultStEthFee(30);
-        (address timelock, address multisig) = _customFeeAdmins();
-        vm.prank(multisig);
-        etherFiRedemptionManagerInstance.setCustomStEthFee(user, 50);
-
-        vm.prank(multisig);
-        vm.expectRevert(RoleRegistry.OnlyOperatingTimelock.selector);
-        etherFiRedemptionManagerInstance.setCustomStEthFee(user, 40);
+        etherFiRedemptionManagerInstance.setCustomStEthFee(user, 10);
 
         vm.prank(timelock);
-        etherFiRedemptionManagerInstance.setCustomStEthFee(user, 40);
-        assertEq(etherFiRedemptionManagerInstance.customStEthFeeInBps(user), 40);
+        vm.expectRevert(RoleRegistry.OnlyOperatingMultisig.selector);
+        etherFiRedemptionManagerInstance.setCustomStEthFee(user, 50);
     }
 
-    function test_removeCustomStEthFee_aboveDefaultRequiresOperatingTimelock() public {
+    function test_removeCustomStEthFee_byOperatingMultisig() public {
         _setDefaultStEthFee(30);
-        (address timelock, address multisig) = _customFeeAdmins();
+        (, address multisig) = _customFeeAdmins();
+
+        // Above the default (removal lowers the fee) and below it (removal raises it): both multisig.
+        _setCustomStEthFee(user, 50);
+        vm.expectEmit(true, false, false, true);
+        emit CustomStEthFeeUpdated(user, false, 0);
+        vm.prank(multisig);
+        etherFiRedemptionManagerInstance.removeCustomStEthFee(user);
+        assertFalse(etherFiRedemptionManagerInstance.hasCustomStEthFee(user));
+        assertEq(etherFiRedemptionManagerInstance.customStEthFeeInBps(user), 0);
+
+        _setCustomStEthFee(user, 10);
+        vm.prank(multisig);
+        etherFiRedemptionManagerInstance.removeCustomStEthFee(user);
+        assertFalse(etherFiRedemptionManagerInstance.hasCustomStEthFee(user));
+    }
+
+    function test_removeCustomStEthFee_timelockReverts() public {
+        _setDefaultStEthFee(30);
+        (address timelock,) = _customFeeAdmins();
         _setCustomStEthFee(user, 50);
 
-        vm.prank(multisig);
-        vm.expectRevert(RoleRegistry.OnlyOperatingTimelock.selector);
-        etherFiRedemptionManagerInstance.removeCustomStEthFee(user);
-
-        vm.expectEmit(true, false, false, true);
-        emit CustomStEthFeeUpdated(user, false, 0);
-        vm.prank(timelock);
-        etherFiRedemptionManagerInstance.removeCustomStEthFee(user);
-        assertFalse(etherFiRedemptionManagerInstance.hasCustomStEthFee(user));
-        assertEq(etherFiRedemptionManagerInstance.customStEthFeeInBps(user), 0);
-    }
-
-    function test_removeCustomStEthFee_atOrBelowDefaultRequiresOperatingMultisig() public {
-        _setDefaultStEthFee(30);
-        (address timelock, address multisig) = _customFeeAdmins();
-        _setCustomStEthFee(user, 10);
-
         vm.prank(timelock);
         vm.expectRevert(RoleRegistry.OnlyOperatingMultisig.selector);
         etherFiRedemptionManagerInstance.removeCustomStEthFee(user);
-
-        vm.expectEmit(true, false, false, true);
-        emit CustomStEthFeeUpdated(user, false, 0);
-        vm.prank(multisig);
-        etherFiRedemptionManagerInstance.removeCustomStEthFee(user);
-        assertFalse(etherFiRedemptionManagerInstance.hasCustomStEthFee(user));
-        assertEq(etherFiRedemptionManagerInstance.customStEthFeeInBps(user), 0);
-
-        // A custom fee equal to the default also removes through the multisig.
-        _setCustomStEthFee(user, 30);
-        vm.prank(multisig);
-        etherFiRedemptionManagerInstance.removeCustomStEthFee(user);
-        assertFalse(etherFiRedemptionManagerInstance.hasCustomStEthFee(user));
+        assertTrue(etherFiRedemptionManagerInstance.hasCustomStEthFee(user));
     }
 
     function test_setCustomStEthFee_revertsOnZeroAddress() public {
         _setDefaultStEthFee(30);
-        (address timelock, address multisig) = _customFeeAdmins();
+        (, address multisig) = _customFeeAdmins();
 
         vm.prank(multisig);
         vm.expectRevert(EtherFiRedemptionManager.InvalidRecipient.selector);
         etherFiRedemptionManagerInstance.setCustomStEthFee(address(0), 30);
 
-        vm.prank(timelock);
+        vm.prank(multisig);
         vm.expectRevert(EtherFiRedemptionManager.InvalidRecipient.selector);
         etherFiRedemptionManagerInstance.setCustomStEthFee(address(0), 0);
 
@@ -2482,8 +2437,8 @@ contract EtherFiRedemptionManagerTest is TestSetup {
         assertEq(etherFiRedemptionManagerInstance.customStEthFeeInBps(user), maxFee);
     }
 
-    /// @dev Over any default fee, current fee (custom or not) and new fee (set or remove), lowering the
-    ///      caller's effective stETH fee needs the timelock and anything else needs the multisig.
+    /// @dev Over any default fee, current fee (custom or not) and new fee (set or remove), only the
+    ///      operating multisig can change a caller's custom stETH fee.
     function testFuzz_customStEthFee_gate(uint16 defaultFee, bool hasCurrent, uint16 currentFee, bool remove, uint16 newFee, bool asTimelock) public {
         uint256 maxFee = etherFiRedemptionManagerInstance.maxExitFeeInBps();
         defaultFee = uint16(bound(defaultFee, 0, maxFee));
@@ -2494,17 +2449,12 @@ contract EtherFiRedemptionManagerTest is TestSetup {
         if (hasCurrent) _setCustomStEthFee(user, currentFee);
         (address timelock, address multisig) = _customFeeAdmins();
 
-        uint16 effectiveBefore = hasCurrent ? currentFee : defaultFee;
-        uint16 effectiveAfter = remove ? defaultFee : newFee;
-        bool loosens = effectiveAfter < effectiveBefore;
-
-        if (loosens && !asTimelock) vm.expectRevert(RoleRegistry.OnlyOperatingTimelock.selector);
-        if (!loosens && asTimelock) vm.expectRevert(RoleRegistry.OnlyOperatingMultisig.selector);
+        if (asTimelock) vm.expectRevert(RoleRegistry.OnlyOperatingMultisig.selector);
         vm.prank(asTimelock ? timelock : multisig);
         if (remove) etherFiRedemptionManagerInstance.removeCustomStEthFee(user);
         else etherFiRedemptionManagerInstance.setCustomStEthFee(user, newFee);
 
-        if (loosens == asTimelock) {
+        if (!asTimelock) {
             assertEq(etherFiRedemptionManagerInstance.hasCustomStEthFee(user), !remove);
             assertEq(etherFiRedemptionManagerInstance.customStEthFeeInBps(user), remove ? 0 : newFee);
         } else {
