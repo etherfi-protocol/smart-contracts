@@ -286,7 +286,12 @@ contract EtherFiNode is IEtherFiNode {
      * @dev Only the etherFi nodes manager can call this function
      * @return The result of the call
      */
-    function forwardExternalCall(address to, bytes calldata data) external onlyEtherFiNodesManager returns (bytes memory) {
+    function forwardExternalCall(address to, bytes calldata data)
+        public
+        virtual
+        onlyEtherFiNodesManager
+        returns (bytes memory)
+    {
         // A node's pod is fixed at instantiation, and the credential resolver treats pod-or-no-pod as
         // immutable. Block createPod()/stake() on the EigenPodManager from ever being forwarded here:
         // otherwise a whitelisted forwarding entry could attach a pod to a funded pod-less node and
@@ -337,7 +342,7 @@ contract EtherFiNode is IEtherFiNode {
 
     /// @dev EIP-7251 takes 96 bytes total, which a 47-byte source and 49-byte target also satisfy,
     ///      so the predeploy alone cannot reject a malformed pair.
-    function _pubkeyHash(bytes calldata pubkey) private pure returns (bytes32) {
+    function _pubkeyHash(bytes calldata pubkey) internal pure returns (bytes32) {
         if (pubkey.length != VALIDATOR_PUBKEY_LENGTH) revert InvalidPubKeyLength();
         return sha256(abi.encodePacked(pubkey, bytes16(0)));
     }
