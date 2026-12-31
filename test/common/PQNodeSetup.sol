@@ -23,6 +23,8 @@ abstract contract PQNodeSetup is Test {
     address internal safe = makeAddr("operating safe");
     address internal timelock = makeAddr("operating timelock");
     address internal staking;
+    address internal pool = makeAddr("liquidity pool");
+    address internal auction = makeAddr("auction manager");
     address internal podManager = makeAddr("eigenpod manager");
 
     function _setUpCurrentNode() internal {
@@ -43,7 +45,7 @@ abstract contract PQNodeSetup is Test {
         manager = new EtherFiNodesManager(staking, address(roles), address(limiter));
         beacon = new UpgradeableBeacon(address(_currentImplementation()));
         StakingManager deployed = new StakingManager(
-            address(0), address(manager), address(0), address(0), address(beacon), address(roles)
+            pool, address(manager), address(0), auction, address(beacon), address(roles)
         );
         assertEq(address(deployed), staking);
         node = _newNode();

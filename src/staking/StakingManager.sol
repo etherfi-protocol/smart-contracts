@@ -16,6 +16,8 @@ import "@etherfi/governance/utils/RolesLibrary.sol";
 import "@etherfi/governance/utils/DeprecatedOZOwnable.sol";
 import "@etherfi/governance/utils/DeprecatedOZPausable.sol";
 import "@etherfi/governance/utils/DeprecatedOZReentrancyGuard.sol";
+import {SafeCast} from "@openzeppelin/contracts/utils/math/SafeCast.sol";
+import {LibCall} from "solady/utils/LibCall.sol";
 
 contract StakingManager is
     Initializable,
@@ -34,6 +36,7 @@ contract StakingManager is
     mapping(address => bool) public deployedEtherFiNodes;
     mapping(bytes32 => ValidatorCreationStatus) public validatorCreationStatus;
     address public pqQueue; // EIP-8483 registration queue, zero until `setPQQueue`
+    address public pqDepositContract; // EIP-8394 deposit contract, zero until `setPQDepositContract`
 
     //---------------------------------------------------------------------------
     //-----------------------------  IMMUTABLES  ---------------------------------
@@ -51,6 +54,10 @@ contract StakingManager is
     uint256 public constant MIN_VALIDATOR_SIZE_WEI = 32 ether;
     uint256 public constant MAX_VALIDATOR_SIZE_WEI = 2048 ether;
     uint256 public constant VALIDATOR_PUBKEY_LENGTH = 48;
+    uint256 public constant MIN_PQ_VALIDATOR_SIZE_WEI = 32 ether;
+    uint256 public constant MAX_PQ_VALIDATOR_SIZE_WEI = 8192 ether;
+    bytes32 public constant PQ_DEPOSIT_LIMIT_ID = keccak256("PQ_DEPOSIT_LIMIT_ID");
+    bytes1 private constant PQ_DEPOSIT_TAG = 0x07;
 
     //-------------------------------------------------------------------------
     //-----------------------------  CONSTRUCTOR  ----------------------------
@@ -249,6 +256,70 @@ contract StakingManager is
     //--------------------- ADMIN FUNCTIONS  ------------------------------------
     //---------------------------------------------------------------------------
     /**
+     * @notice Registers full validator deposits for the oracle to check before they are funded
+     * @param deposits The keys, proofs and amounts of the validators
+     * @param bidIds The bid ids of the validators
+     * @param etherFiNode The podless node the validators withdraw to
+     */
+    function registerPQValidators(PQDepositData[] calldata deposits, uint256[] calldata bidIds, address etherFiNode) external {
+        if (msg.sender != liquidityPool) revert InvalidCaller();
+        if (deposits.length != bidIds.length) revert InvalidDepositData();
+        _requirePodlessNode(etherFiNode);
+
+        for (uint256 i = 0; i < deposits.length; i++) {
+            if (!auctionManager.isBidActive(bidIds[i])) revert InactiveBid();
+            _validatePQDeposit(deposits[i]);
+            _updatePQStatus(deposits[i], bidIds[i], etherFiNode, ValidatorCreationStatus.NOT_REGISTERED, ValidatorCreationStatus.REGISTERED);
+        }
+    }
+
+    /**
+     * @notice Creates and fully funds registered validators through the EIP-8394 deposit contract
+     * @param deposits The registered keys, proofs and amounts
+     * @param bidIds The bid ids of the validators
+     * @param etherFiNode The podless node the validators withdraw to
+     * @dev No 1 ETH deposit comes first. The key's proof covers the withdrawal address, and the
+     *      deposit contract rejects a key that is already in use, so a front-run deposit makes this
+     *      call revert and cannot redirect the ETH. Consensus acceptance still needs checking.
+     */
+    function createPQValidators(PQDepositData[] calldata deposits, uint256[] calldata bidIds, address etherFiNode) external payable {
+        if (msg.sender != liquidityPool) revert InvalidCaller();
+        if (deposits.length != bidIds.length) revert InvalidDepositData();
+        _requirePodlessNode(etherFiNode);
+        etherFiNodesManager.rateLimiter().consume(PQ_DEPOSIT_LIMIT_ID, SafeCast.toUint64(msg.value / 1 gwei));
+
+        uint256 total = 0;
+        for (uint256 i = 0; i < deposits.length; i++) {
+            PQDepositData calldata d = deposits[i];
+            total += d.amount;
+            _updatePQStatus(d, bidIds[i], etherFiNode, ValidatorCreationStatus.REGISTERED, ValidatorCreationStatus.CONFIRMED);
+            auctionManager.updateSelectedBidInformation(bidIds[i]);
+
+            // Izar requests identify a validator by eight zero bytes and its XMSS key.
+            bytes memory pubkey = abi.encodePacked(bytes8(0), d.xmssPubkey);
+            etherFiNodesManager.linkPubkeyToNode(pubkey, etherFiNode, bidIds[i]);
+
+            bytes memory result = LibCall.callContract(pqDepositContract, d.amount, _pqDepositPayload(d, etherFiNode));
+            if (result.length != 0) revert UnexpectedPQDepositResponse();
+
+            bytes32 pubkeyHash = calculateValidatorPubkeyHash(pubkey);
+            emit validatorCreated(pubkeyHash, etherFiNode, pubkey);
+            emit linkLegacyValidatorId(pubkeyHash, bidIds[i]);
+        }
+        if (total != msg.value) revert InvalidDepositData();
+    }
+
+    /**
+     * @notice Cancels a registered deposit that has not been funded
+     * @param deposit The registered key, proof and amount
+     * @param bidId The bid id of the validator
+     * @param etherFiNode The node the validator was registered for
+     */
+    function invalidateRegisteredPQValidator(PQDepositData calldata deposit, uint256 bidId, address etherFiNode) external onlyOracleOperations {
+        _updatePQStatus(deposit, bidId, etherFiNode, ValidatorCreationStatus.REGISTERED, ValidatorCreationStatus.INVALIDATED);
+    }
+
+    /**
      * @notice Upgrades the etherfi node
      * @param _newImplementation The new address of the etherfi node
      */
@@ -293,6 +364,17 @@ contract StakingManager is
         emit PQQueueSet(queue);
     }
 
+    /**
+     * @notice Sets the EIP-8394 deposit contract once Ethereum has deployed it
+     * @param depositContract The address of the deposit contract
+     * @dev Validator deposits send ETH to this address. It is final.
+     */
+    function setPQDepositContract(address depositContract) external onlyOperatingTimelock {
+        if (pqDepositContract != address(0) || depositContract.code.length == 0) revert InvalidPQDepositContract();
+        pqDepositContract = depositContract;
+        emit PQDepositContractSet(depositContract);
+    }
+
     //---------------------------------------------------------------------------
     //-----------------------------  INTERNAL FUNCTIONS  -------------------------
     //---------------------------------------------------------------------------
@@ -301,6 +383,47 @@ contract StakingManager is
      * @param newImplementation the address of the new implementation contract
      */
     function _authorizeUpgrade(address newImplementation) internal override onlyUpgradeTimelock {}
+
+    /// @dev EigenPod credentials are out: EigenLayer has not published Izar support.
+    function _requirePodlessNode(address etherFiNode) internal view {
+        if (etherFiNodesManager.withdrawalCredentialTarget(etherFiNode) != etherFiNode) revert InvalidEtherFiNode();
+    }
+
+    /// @dev The deposit contract checks the proof. These checks catch bad input before funding.
+    function _validatePQDeposit(PQDepositData calldata d) internal pure {
+        if (d.xmssPubkey.length != 40 || d.vrfRoot.length != 40 || d.proof.length != 2264) revert InvalidDepositData();
+        if (d.amount < MIN_PQ_VALIDATOR_SIZE_WEI || d.amount > MAX_PQ_VALIDATOR_SIZE_WEI || d.amount % 1 gwei != 0) revert InvalidDepositData();
+    }
+
+    function _updatePQStatus(PQDepositData calldata d, uint256 bidId, address etherFiNode, ValidatorCreationStatus from, ValidatorCreationStatus to) internal {
+        bytes32 dataHash = keccak256(abi.encode(d, bidId, etherFiNode));
+        if (validatorCreationStatus[dataHash] != from) revert InvalidValidatorCreationStatus();
+        validatorCreationStatus[dataHash] = to;
+        emit PQValidatorStatusUpdated(dataHash, etherFiNode, bidId, d.amount, to);
+    }
+
+    /// @dev Record layout from EIP-8394: key, VRF root, withdrawal address, maximum balance, amount.
+    function _pqDepositPayload(PQDepositData calldata d, address etherFiNode) internal pure returns (bytes memory) {
+        return abi.encodePacked(
+            PQ_DEPOSIT_TAG,
+            d.xmssPubkey,
+            d.vrfRoot,
+            etherFiNode,
+            _littleEndianGwei(MAX_PQ_VALIDATOR_SIZE_WEI),
+            _littleEndianGwei(d.amount),
+            d.proof
+        );
+    }
+
+    function _littleEndianGwei(uint256 amountWei) internal pure returns (bytes8) {
+        uint64 value = SafeCast.toUint64(amountWei / 1 gwei);
+        uint64 reversed;
+        for (uint256 i = 0; i < 8; i++) {
+            reversed = (reversed << 8) | (value & 0xff);
+            value >>= 8;
+        }
+        return bytes8(reversed);
+    }
 
     //---------------------------------------------------------------------------
     //-----------------------------  GETTERS  ------------------------------------
