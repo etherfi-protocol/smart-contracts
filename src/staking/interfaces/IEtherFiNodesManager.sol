@@ -5,6 +5,7 @@ import "@etherfi/staking/interfaces/IEtherFiNode.sol";
 import "@etherfi/staking/interfaces/IStakingManager.sol";
 import "@etherfi/interfaces/eigenlayer-interfaces/IDelegationManager.sol";
 import "@etherfi/interfaces/eigenlayer-interfaces/IEigenPod.sol";
+import {IEtherFiRateLimiter} from "@etherfi/governance/rate-limiting/interfaces/IEtherFiRateLimiter.sol";
 import {BeaconChainProofs} from "@eigenlayer-libraries/BeaconChainProofs.sol";
 
 interface IEtherFiNodesManager {
@@ -18,6 +19,7 @@ interface IEtherFiNodesManager {
     function calculateValidatorPubkeyHash(bytes memory pubkey) external pure returns (bytes32);
 
     function stakingManager() external view returns (IStakingManager);
+    function rateLimiter() external view returns (IEtherFiRateLimiter);
 
     // eigenlayer interactions
     function createEigenPod(address node) external returns (address);

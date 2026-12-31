@@ -396,6 +396,42 @@ contract LiquidityPool is Initializable, DeprecatedOZOwnable, UUPSUpgradeable, R
     }
 
     /**
+     * @notice register full Izar deposits, before the oracle funds them
+     * @param _deposits The keys, proofs and amounts of the validators
+     * @param _bidIds The bid ids for the validators
+     * @param _etherFiNode The podless node the validators withdraw to
+     */
+    function batchRegisterPQ(
+        IStakingManager.PQDepositData[] calldata _deposits,
+        uint256[] calldata _bidIds,
+        address _etherFiNode
+    ) external whenNotPaused {
+        if (!validatorSpawner[msg.sender].registered) revert IncorrectCaller();
+        stakingManager.registerPQValidators(_deposits, _bidIds, _etherFiNode);
+    }
+
+    /**
+     * @notice create and fully fund registered validators through the Izar deposit contract
+     * @param _deposits The registered keys, proofs and amounts
+     * @param _bidIds The bid ids for the validators
+     * @param _etherFiNode The podless node the validators withdraw to
+     */
+    function batchCreatePQValidators(
+        IStakingManager.PQDepositData[] calldata _deposits,
+        uint256[] calldata _bidIds,
+        address _etherFiNode
+    ) external nonReentrant whenNotPaused onlyOracleOperations {
+        uint256 total = 0;
+        for (uint256 i = 0; i < _deposits.length; i++) {
+            total += _deposits[i].amount;
+        }
+        if (total > totalValueInLp) revert InsufficientLiquidity();
+        stakingManager.createPQValidators{value: total}(_deposits, _bidIds, _etherFiNode);
+
+        _accountForEthSentOut(total);
+    }
+
+    /**
      * @notice send remaining eth to deposit contract to activate the provided validators
      * @param _depositData The deposit data for the validators
      * @param _validatorSizeWei The size of the validators
