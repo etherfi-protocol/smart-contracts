@@ -214,16 +214,83 @@ contract EtherFiNodePQMigrationTest is PQInteropSetup {
     }
 
     function test_OneApprovalCannotSubmitBothTypes() public {
+        bytes memory data = abi.encodePacked(_pubkey(payload), bytes32(0), source);
+        _approve(data);
+        _move(data);
+        vm.expectRevert(EtherFiNode.PQAlreadySubmitted.selector);
+        _register(payload);
+        vm.prank(safe);
+        node.revokePQ(key);
         _approve(payload);
         _register(payload);
+    }
+
+    function test_RegisteredValidatorCannotBecomeAPQSource() public {
+        _approve(payload);
+        _register(payload);
+        bytes memory intoTarget = abi.encodePacked(source, bytes32(0), _pubkey(payload));
+        _approve(intoTarget);
+        _move(intoTarget);
+        _dequeue();
+        vm.prank(timelock);
+        limiter.setRemaining(moves, 8192e9);
+
         bytes memory data = abi.encodePacked(_pubkey(payload), bytes32(0), source);
-        vm.expectRevert(EtherFiNode.PQAlreadySubmitted.selector);
-        _move(data);
         vm.prank(safe);
         node.revokePQ(key);
         _approve(data);
+        vm.expectRevert(EtherFiNode.PQSourceRegistered.selector);
         _move(data);
-        assertEq(limiter.consumable(moves), 0);
+        assertEq(limiter.consumable(moves), 8192e9);
+        assertEq(_dequeue().length, 0);
+
+        // Replacing its own key is still possible.
+        vm.prank(safe);
+        node.revokePQ(key);
+        _approve(payload);
+        _register(payload);
+        assertGt(_dequeue().length, 0);
+    }
+
+    function test_RejectedRegistrationDoesNotBlockAMove() public {
+        bytes memory invalid = payload;
+        invalid[invalid.length - 1] ^= 0x01;
+        _approve(invalid);
+        vm.expectRevert();
+        _register(invalid);
+
+        vm.prank(safe);
+        node.revokePQ(key);
+        bytes memory data = abi.encodePacked(_pubkey(payload), bytes32(0), source);
+        _approve(data);
+        _move(data);
+        assertEq(_dequeue(), abi.encodePacked(address(node), data, bytes2(0)));
+    }
+
+    function test_RegisteredValidatorCannotUseTheOrdinaryRouteAsASource() public {
+        vm.prank(timelock);
+        limiter.updateConsumers(moves, address(manager), true);
+        vm.mockCall(
+            node.CONSOLIDATION_REQUEST_PREDEPLOY(), bytes(""), abi.encode(uint256(1))
+        );
+        bytes memory registered = _pubkey(payload);
+        _consolidate(registered, source);
+
+        _approve(payload);
+        _register(payload);
+        vm.expectRevert(EtherFiNode.PQSourceRegistered.selector);
+        _consolidate(registered, source);
+        // It can still receive stake and switch to compounding.
+        _consolidate(source, registered);
+        _consolidate(registered, registered);
+    }
+
+    function _consolidate(bytes memory from, bytes memory to) private {
+        IEigenPodTypes.ConsolidationRequest[] memory requests =
+            new IEigenPodTypes.ConsolidationRequest[](1);
+        requests[0] = IEigenPodTypes.ConsolidationRequest(from, to);
+        vm.prank(executor);
+        manager.requestConsolidation{value: 1}(requests);
     }
 
     function test_RuntimeFitsEIP170() public view {

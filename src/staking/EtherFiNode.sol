@@ -31,6 +31,8 @@ contract EtherFiNode is IEtherFiNode {
     /// @dev Namespaced so it cannot collide with the slots used by legacy node versions.
     struct PQStorage {
         mapping(bytes32 pubkeyHash => PQApproval) approvals;
+        /// @dev Set when a registration is submitted and never cleared, including by `revokePQ`.
+        mapping(bytes32 pubkeyHash => bool) registered;
     }
 
     bytes32 private constant PQ_STORAGE_SLOT = keccak256("etherFiNode.pqRegistration.storage");
@@ -47,6 +49,7 @@ contract EtherFiNode is IEtherFiNode {
         0xd3ac6a26159bcd73f8cca31bc226f7d03d16c3ade23630c7f7f2073e1a85a560;
 
     error InvalidPQConsolidation();
+    error PQSourceRegistered();
     error InvalidPQApproval();
     error PQApprovalExists();
     error NoPQApproval();
@@ -184,6 +187,7 @@ contract EtherFiNode is IEtherFiNode {
 
         bytes32 pubkeyHash = _pubkeyHash(payload[:48]);
         payloadHash = _consumePQApproval(pubkeyHash, payload);
+        _pqStorage().registered[pubkeyHash] = true;
         _checkPQCode(pqVerifier, pqVerifierCodeHash);
         _submitPQ(payload);
         // Emit only after the queue has accepted the request.
@@ -193,6 +197,8 @@ contract EtherFiNode is IEtherFiNode {
 
     /// @notice Queue an Izar consolidation into a different linked, podless validator.
     /// @dev The Safe verifies the target's finalized registration and remaining capacity first.
+    ///      A validator that has submitted a registration can never be a source: the move would
+    ///      replace its registration, and every source pointing at it would exit at the fork.
     function requestPQConsolidation(bytes calldata payload) external returns (bytes32 payloadHash) {
         if (msg.sender != address(this)) revert InvalidCaller();
         if (
@@ -210,6 +216,8 @@ contract EtherFiNode is IEtherFiNode {
             etherFiNodesManager.withdrawalCredentialTarget(address(destination))
                 != address(destination)
         ) revert InvalidPQConsolidation();
+
+        _checkNotPQRegistered(source);
 
         payloadHash = _consumePQApproval(source, payload);
         EtherFiNodesManager manager = EtherFiNodesManager(address(etherFiNodesManager));
@@ -263,6 +271,10 @@ contract EtherFiNode is IEtherFiNode {
             revert PQValidatorNotLinked();
         }
         if (address(getEigenPod()) != address(0)) revert PQNodeHasPod();
+    }
+
+    function _checkNotPQRegistered(bytes32 source) private view {
+        if (_pqStorage().registered[source]) revert PQSourceRegistered();
     }
 
     function _checkPQCode(address target, bytes32 expected) private view {
@@ -375,6 +387,8 @@ contract EtherFiNode is IEtherFiNode {
             if (srcPubkeyHash == targetPubkeyHash) {
                 emit SwitchToCompoundingRequested(srcPubkeyHash);
             } else {
+                // An ordinary move exits the source, which also strands validators pointing at it.
+                _checkNotPQRegistered(srcPubkeyHash);
                 emit ConsolidationRequested(srcPubkeyHash, targetPubkeyHash);
             }
         }

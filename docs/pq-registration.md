@@ -38,6 +38,13 @@ repeat the rehearsal and use the new implementation in the proposal.
   Confirm a finalized self-registration on the active, non-exiting podless destination. Check
   capacity after earlier moves. Exclude exiting sources and never schedule both consolidation
   routes for a source. The contract checks linkage and credentials, not consensus eligibility.
+- Never move a validator that other validators point at. Its move replaces its registration, so
+  Izar skips their moves and forces them to exit. Before the Safe approves a move, check finalized
+  consensus records, queued requests and unsubmitted approvals, including pod-backed sources, and
+  stop if any names the source as its target. As a backstop, once a node submits `registerPQ` for
+  a validator, both of its consolidation routes reject that validator as a source with
+  `PQSourceRegistered`. `revokePQ` does not clear this. The validator can still replace its key,
+  receive stake or exit. A full exit before Izar strands its sources too and is not blocked.
 - The operating Safe calls `approvePQ` with the source pubkey hash, exact payload hash and
   expiry. Verify stored approval. The relayer simulates and submits
   `manager.forwardExternalCall([node], [encodedNodeCall], node)` with zero ETH. Expect the
