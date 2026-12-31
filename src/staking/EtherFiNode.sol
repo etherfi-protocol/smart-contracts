@@ -58,6 +58,7 @@ contract EtherFiNode is IEtherFiNode {
     error PQPayloadMismatch();
     error InvalidPQRegistration();
     error InvalidPQThreshold();
+    error EmptyPQVRFRoot();
     error PQValidatorNotLinked();
     error PQNodeHasPod();
     error PQCodeMismatch();
@@ -179,6 +180,11 @@ contract EtherFiNode is IEtherFiNode {
                 || bytes32(payload[48:80]) == 0
         ) {
             revert InvalidPQRegistration();
+        }
+        // The proof does not cover the VRF root, and Izar has no request to change it. A validator
+        // with an empty root could never propose.
+        if (bytes32(payload[88:120]) == 0 && bytes8(payload[120:128]) == 0) {
+            revert EmptyPQVRFRoot();
         }
         uint16 threshold = uint16(bytes2(payload[128:130]));
         if (threshold < MIN_SWEEP_THRESHOLD_ETH || threshold > MAX_SWEEP_THRESHOLD_ETH) {

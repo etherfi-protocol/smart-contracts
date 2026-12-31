@@ -33,7 +33,11 @@ repeat the rehearsal and use the new implementation in the proposal.
 
 - Ops checks the BLS index, withdrawal address, operator and manager mapping in finalized state.
   For `registerPQ`, verify all 2,394 bytes, including the VRF root and sweep threshold in whole ETH.
-  The proof does not bind those two fields.
+  The proof does not bind those two fields. The node rejects an empty VRF root but cannot detect a
+  wrong one, and Izar has no request to change it later. Before the Safe approves, ask the operator
+  for a VRF proof for a slot that has already passed and check it against the root with the
+  [Izar draft](https://github.com/ethereum/consensus-specs/blob/master/specs/izar/beacon-chain.md#new-is_valid_vrf_proof)'s
+  `is_valid_vrf_proof`. Never ask for the VRF seed.
 - For `requestPQConsolidation`, encode source BLS key, 32 zero bytes and destination BLS key.
   Confirm a finalized self-registration on the active, non-exiting podless destination. Check
   capacity after earlier moves. Exclude exiting sources and never schedule both consolidation

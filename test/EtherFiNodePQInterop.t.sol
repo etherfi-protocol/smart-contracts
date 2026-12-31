@@ -2,6 +2,7 @@
 pragma solidity ^0.8.27;
 
 import {PQNodeSetup} from "@tests/common/PQNodeSetup.sol";
+import {EtherFiNode} from "@etherfi/staking/EtherFiNode.sol";
 
 /// @dev The fixture pins Ethereum execution-specs bytecode and its first chain 1 validator proof.
 abstract contract PQInteropSetup is PQNodeSetup {
@@ -54,6 +55,37 @@ contract EtherFiNodePQInteropTest is PQInteropSetup {
         // EIP-8483 takes big-endian ETH on input and emits little-endian ETH on dequeue.
         assertEq(_dequeue(), abi.encodePacked(address(node), registration, hex"0020"));
         assertEq(_dequeue().length, 0);
+    }
+
+    function test_rejectsAnEmptyVRFRootTheQueueWouldAccept() public {
+        bytes memory empty = payload;
+        for (uint256 i = 88; i < 128; ++i) {
+            empty[i] = 0;
+        }
+        _approve(empty);
+        vm.expectRevert(EtherFiNode.EmptyPQVRFRoot.selector);
+        _register(empty);
+        assertFalse(node.pqApproval(key).submitted);
+
+        // The real queue takes the same bytes, so only the node stops them.
+        (bool accepted,) = QUEUE.call(empty);
+        assertTrue(accepted);
+        assertGt(_dequeue().length, 0);
+    }
+
+    function test_acceptsAVRFRootWithOnlyOneNonzeroByte() public {
+        for (uint256 position = 88; position < 128; position += 39) {
+            uint256 snapshot = vm.snapshotState();
+            bytes memory data = payload;
+            for (uint256 i = 88; i < 128; ++i) {
+                data[i] = 0;
+            }
+            data[position] = 0x01;
+            _approve(data);
+            _register(data);
+            assertGt(_dequeue().length, 0);
+            vm.revertToState(snapshot);
+        }
     }
 
     function test_verifierRejectsInvalidProofWithoutConsumingTheApproval() public {
