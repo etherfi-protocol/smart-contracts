@@ -285,6 +285,44 @@ contract EtherFiNodePQMigrationTest is PQInteropSetup {
         _consolidate(registered, registered);
     }
 
+    function test_ConsolidationReservesTheSourceKeyTypesMaximum() public {
+        vm.startPrank(timelock);
+        limiter.updateConsumers(moves, address(manager), true);
+        limiter.setCapacity(moves, 20480e9);
+        limiter.setRemaining(moves, 20480e9);
+        vm.stopPrank();
+        vm.mockCall(
+            node.CONSOLIDATION_REQUEST_PREDEPLOY(), bytes(""), abi.encode(uint256(1))
+        );
+        bytes memory xmss = _linkXMSS();
+
+        _consolidate(xmss, source);
+        assertEq(limiter.consumable(moves), 12288e9);
+        // The source decides the charge, whatever the target's key type.
+        _consolidate(source, xmss);
+        assertEq(limiter.consumable(moves), 10240e9);
+        _consolidate(xmss, xmss);
+        assertEq(limiter.consumable(moves), 10240e9);
+
+        IEigenPodTypes.ConsolidationRequest[] memory mixed =
+            new IEigenPodTypes.ConsolidationRequest[](2);
+        mixed[0] = IEigenPodTypes.ConsolidationRequest(xmss, source);
+        mixed[1] = IEigenPodTypes.ConsolidationRequest(source, xmss);
+        vm.prank(executor);
+        manager.requestConsolidation{value: 2}(mixed);
+        assertEq(limiter.consumable(moves), 0);
+    }
+
+    function test_XMSSConsolidationFailsWithOnlyLegacyCapacity() public {
+        bytes memory xmss = _linkXMSS();
+        vm.startPrank(timelock);
+        limiter.updateConsumers(moves, address(manager), true);
+        limiter.setRemaining(moves, 8191e9);
+        vm.stopPrank();
+        vm.expectRevert(IEtherFiRateLimiter.LimitExceeded.selector);
+        _consolidate(xmss, source);
+    }
+
     function _consolidate(bytes memory from, bytes memory to) private {
         IEigenPodTypes.ConsolidationRequest[] memory requests =
             new IEigenPodTypes.ConsolidationRequest[](1);

@@ -47,7 +47,8 @@ contract EtherFiNodesManager is
     bytes32 public constant UNRESTAKING_LIMIT_ID = keccak256("UNRESTAKING_LIMIT_ID");
     bytes32 public constant EXIT_REQUEST_LIMIT_ID = keccak256("EXIT_REQUEST_LIMIT_ID");
     bytes32 public constant CONSOLIDATION_REQUEST_LIMIT_ID = keccak256("CONSOLIDATION_REQUEST_LIMIT_ID");
-    // BLS validators use the pre-Izar maximum. XMSS full exits reserve the Izar maximum.
+    // BLS validators use the pre-Izar maximum. XMSS full exits and consolidations reserve the Izar
+    // maximum.
     uint256 private constant XMSS_FULL_EXIT_GWEI = 8_192_000_000_000;
     uint256 public constant FULL_EXIT_GWEI = 2_048_000_000_000;
     uint256 public constant VALIDATOR_PUBKEY_LENGTH = 48;
@@ -262,10 +263,7 @@ contract EtherFiNodesManager is
             // present in the pod's own set, since legacy validators may be in neither our map nor
             // provable into EigenLayer. Reject only pubkeys unknown to both.
             for (uint256 i = 1; i < requests.length; i++) {
-                bytes32 srcHash = calculateValidatorPubkeyHash(requests[i].pubkey);
-                bool linkedHere = address(etherFiNodeFromPubkeyHash[srcHash]) == address(node);
-                bool inPodSet = IEigenPod(target).validatorStatus(srcHash) != IEigenPodTypes.VALIDATOR_STATUS.INACTIVE;
-                if (!linkedHere && !inPodSet) revert MixedNodeRequest();
+                _requireDisabledPodSource(requests[i].pubkey, node, target);
             }
         }
 
@@ -287,9 +285,10 @@ contract EtherFiNodesManager is
      * @notice Triggers EIP-7251 consolidation requests for validators in the same EigenPod.
      * @dev Access: only EXECUTOR_OPERATIONS_ROLE, pausable, nonReentrant.
      * @param requests Array of ConsolidationRequest:
-     *        - srcPubkey: 48-byte BLS pubkey of source validator
-     *        - targetPubkey: 48-byte BLS pubkey of target validator
-     *        - If srcPubkey == targetPubkey, this switches validator from 0x01 to 0x02 credentials
+     *        - srcPubkey: linked BLS key or bytes8(0) followed by the finalized 40-byte XMSS key
+     *        - targetPubkey: the target validator's key, in the same format
+     *        - If srcPubkey == targetPubkey, this switches a BLS validator from 0x01 to 0x02
+     *          credentials. The Izar draft ignores such a request.
      * @dev Sources must share one node, resolved from requests[0]. EigenLayer enforces that only on
      *      a live pod; a retired pod stops enforcing it (EL v1.14) and a pod-less node never did, so
      *      both are covered by MixedNodeRequest here. Targets are checked separately: every target
@@ -299,7 +298,7 @@ contract EtherFiNodesManager is
     function requestConsolidation(IEigenPod.ConsolidationRequest[] calldata requests) external payable nonReentrant onlyExecutorOperations whenNotPaused {
         if (requests.length == 0) revert EmptyConsolidationRequest();
 
-        // rate limit consolidation requests - each request could affect up to FULL_EXIT_GWEI
+        // rate limit consolidation requests - each request could move the source key type's maximum
         uint256 totalConsolidationGwei = _getTotalConsolidationGwei(requests);
         rateLimiter.consume(CONSOLIDATION_REQUEST_LIMIT_ID, SafeCast.toUint64(totalConsolidationGwei));
 
@@ -319,10 +318,7 @@ contract EtherFiNodesManager is
             for (uint256 i = 1; i < requests.length; i++) {
                 // Same-pod iff linked to this node in our map OR present in the pod's own validator
                 // set; see requestExecutionLayerTriggeredWithdrawal. Reject only truly foreign sources.
-                bytes32 srcHash = calculateValidatorPubkeyHash(requests[i].srcPubkey);
-                bool linkedHere = address(etherFiNodeFromPubkeyHash[srcHash]) == address(node);
-                bool inPodSet = IEigenPod(target).validatorStatus(srcHash) != IEigenPodTypes.VALIDATOR_STATUS.INACTIVE;
-                if (!linkedHere && !inPodSet) revert MixedNodeRequest();
+                _requireDisabledPodSource(requests[i].srcPubkey, node, target);
             }
         }
 
@@ -511,17 +507,24 @@ contract EtherFiNodesManager is
     function _getTotalEthRequested (IEigenPod.WithdrawalRequest[] calldata requests) internal pure returns (uint256) {
         uint256 totalGwei = 0;
         for (uint256 i = 0; i < requests.length; ++i) {
-            IEigenPod.WithdrawalRequest calldata request = requests[i];
-            uint64 amount = request.amountGwei;
-            if (amount != 0) {
-                totalGwei += amount;
-            } else {
-                // Izar uses the first eight bytes as the key type. Forward all 48 bytes.
-                // forge-lint: disable-next-line(unsafe-typecast)
-                totalGwei += bytes8(request.pubkey) == 0 ? XMSS_FULL_EXIT_GWEI : FULL_EXIT_GWEI;
-            }
+            uint64 amount = requests[i].amountGwei;
+            totalGwei += amount != 0 ? amount : _maxBalanceGwei(requests[i].pubkey);
         }
         return totalGwei;
+    }
+
+    /// @dev A source on a disabled pod must be linked to `node` or present in the pod's own set.
+    function _requireDisabledPodSource(bytes calldata pubkey, IEtherFiNode node, address pod) internal view {
+        bytes32 srcHash = calculateValidatorPubkeyHash(pubkey);
+        bool linkedHere = address(etherFiNodeFromPubkeyHash[srcHash]) == address(node);
+        bool inPodSet = IEigenPod(pod).validatorStatus(srcHash) != IEigenPodTypes.VALIDATOR_STATUS.INACTIVE;
+        if (!linkedHere && !inPodSet) revert MixedNodeRequest();
+    }
+
+    /// @dev Izar uses the first eight bytes as the key type: zero for XMSS, nonzero for BLS.
+    function _maxBalanceGwei(bytes calldata pubkey) internal pure returns (uint256) {
+        // forge-lint: disable-next-line(unsafe-typecast)
+        return bytes8(pubkey) == 0 ? XMSS_FULL_EXIT_GWEI : FULL_EXIT_GWEI;
     }
 
     /**
@@ -536,7 +539,7 @@ contract EtherFiNodesManager is
             // Only count true consolidations where source validator balance is moved
             // Credential switches (src == target) don't move ETH
             if (calculateValidatorPubkeyHash(requests[i].srcPubkey) != calculateValidatorPubkeyHash(requests[i].targetPubkey)) {
-                totalGwei += FULL_EXIT_GWEI;
+                totalGwei += _maxBalanceGwei(requests[i].srcPubkey);
             }
             unchecked { ++i; }
         }

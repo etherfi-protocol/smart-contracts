@@ -95,7 +95,9 @@ the final call to the queue. Retiring a pod does not change the withdrawal addre
    the exact fee. A positive amount consumes the requested gwei. Zero requests a full exit
    and reserves 8,192 ETH for XMSS or 2,048 ETH for BLS. Check available capacity first.
    The manager retains historical links and cannot detect a stale key or fork phase.
-3. Verify consensus acceptance and reconcile the payout separately. Test the live EigenPod
+3. `requestConsolidation` accepts the same key format. Each move reserves 8,192 ETH for an XMSS
+   source or 2,048 ETH for BLS from `CONSOLIDATION_REQUEST_LIMIT_ID`.
+4. Verify consensus acceptance and reconcile the payout separately. Test the live EigenPod
    implementation before using that route. Automatic excess sweeps need no request.
 
 ## Rehearsal
