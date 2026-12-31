@@ -50,14 +50,14 @@ contract EtherFiNodePQTest is PQNodeSetup {
         _approve(data);
 
         vm.expectEmit(true, true, true, true, address(node));
-        emit EtherFiNode.PQRegistrationSubmitted(key, payloadHash);
+        emit IEtherFiNode.PQRegistrationSubmitted(key, payloadHash);
         vm.expectCall(queue, 0, data);
         bytes[] memory result = _register(data);
 
         assertEq(result.length, 1);
         assertEq(result[0], abi.encode(payloadHash));
         assertTrue(node.pqApproval(key).submitted);
-        _reject(data, EtherFiNode.PQAlreadySubmitted.selector);
+        _reject(data, IEtherFiNode.PQAlreadySubmitted.selector);
     }
 
     function test_approvalSurvivesAnotherUpgrade() public {
@@ -145,13 +145,13 @@ contract EtherFiNodePQTest is PQNodeSetup {
         bytes32 payloadHash = keccak256(payload);
         uint64 deadline = uint64(block.timestamp + 1 days);
         vm.startPrank(safe);
-        vm.expectRevert(EtherFiNode.InvalidPQApproval.selector);
+        vm.expectRevert(IEtherFiNode.InvalidPQApproval.selector);
         node.approvePQ(key, bytes32(0), deadline);
-        vm.expectRevert(EtherFiNode.PQApprovalExpired.selector);
+        vm.expectRevert(IEtherFiNode.PQApprovalExpired.selector);
         node.approvePQ(key, payloadHash, uint64(block.timestamp));
-        vm.expectRevert(EtherFiNode.PQValidatorNotLinked.selector);
+        vm.expectRevert(IEtherFiNode.PQValidatorNotLinked.selector);
         node.approvePQ(bytes32(uint256(1)), payloadHash, deadline);
-        vm.expectRevert(EtherFiNode.NoPQApproval.selector);
+        vm.expectRevert(IEtherFiNode.NoPQApproval.selector);
         node.revokePQ(key);
         vm.stopPrank();
     }
@@ -160,7 +160,7 @@ contract EtherFiNodePQTest is PQNodeSetup {
         EtherFiNode other = _newNode();
         bytes32 payloadHash = keccak256(payload);
         vm.prank(safe);
-        vm.expectRevert(EtherFiNode.PQValidatorNotLinked.selector);
+        vm.expectRevert(IEtherFiNode.PQValidatorNotLinked.selector);
         other.approvePQ(key, payloadHash, 1 days);
     }
 
@@ -168,13 +168,13 @@ contract EtherFiNodePQTest is PQNodeSetup {
         bytes32 payloadHash = keccak256(payload);
         _setPod(address(node), makeAddr("pod"));
         vm.prank(safe);
-        vm.expectRevert(EtherFiNode.PQNodeHasPod.selector);
+        vm.expectRevert(IEtherFiNode.PQNodeHasPod.selector);
         node.approvePQ(key, payloadHash, 1 days);
 
         _setPod(address(node), address(0));
         _approve(payload);
         _setPod(address(node), makeAddr("pod"));
-        _reject(payload, EtherFiNode.PQNodeHasPod.selector);
+        _reject(payload, IEtherFiNode.PQNodeHasPod.selector);
     }
 
     function test_rejectsPayloadSubstitution() public {
@@ -185,7 +185,7 @@ contract EtherFiNodePQTest is PQNodeSetup {
             changed[offsets[i]] ^= 0x01;
             // 8192 is the maximum, so lower the high byte to stay inside the threshold range.
             if (offsets[i] == 129) changed[128] = 0x08;
-            _reject(changed, EtherFiNode.PQPayloadMismatch.selector);
+            _reject(changed, IEtherFiNode.PQPayloadMismatch.selector);
         }
         assertFalse(node.pqApproval(key).submitted);
     }
@@ -194,19 +194,19 @@ contract EtherFiNodePQTest is PQNodeSetup {
         _approve(payload);
         bytes memory changed = payload;
         changed[47] ^= 0x01;
-        _reject(changed, EtherFiNode.NoPQApproval.selector);
+        _reject(changed, IEtherFiNode.NoPQApproval.selector);
     }
 
     function test_rejectsIncorrectLengthsAndConsolidations() public {
         uint256[4] memory lengths = [uint256(0), 128, 2393, 2395];
         for (uint256 i; i < lengths.length; ++i) {
-            _reject(new bytes(lengths[i]), EtherFiNode.InvalidPQRegistration.selector);
+            _reject(new bytes(lengths[i]), IEtherFiNode.InvalidPQRegistration.selector);
         }
 
         bytes memory marker = payload;
         marker[79] = 0x00;
         _approve(marker);
-        _reject(marker, EtherFiNode.InvalidPQRegistration.selector);
+        _reject(marker, IEtherFiNode.InvalidPQRegistration.selector);
     }
 
     function test_acceptsTheMinimumThreshold() public {
@@ -220,13 +220,13 @@ contract EtherFiNodePQTest is PQNodeSetup {
         vm.assume(threshold < 32 || threshold > 8192);
         bytes memory changed = _withThreshold(threshold);
         _approve(changed);
-        _reject(changed, EtherFiNode.InvalidPQThreshold.selector);
+        _reject(changed, IEtherFiNode.InvalidPQThreshold.selector);
     }
 
     function test_rejectsExpiredApprovals() public {
         _approve(payload);
         vm.warp(block.timestamp + 1 days);
-        _reject(payload, EtherFiNode.PQApprovalExpired.selector);
+        _reject(payload, IEtherFiNode.PQApprovalExpired.selector);
     }
 
     function test_replacementRequiresRevocationBeforeAndAfterSubmission() public {
@@ -239,9 +239,9 @@ contract EtherFiNodePQTest is PQNodeSetup {
 
         vm.prank(safe);
         node.revokePQ(key);
-        _reject(payload, EtherFiNode.NoPQApproval.selector);
+        _reject(payload, IEtherFiNode.NoPQApproval.selector);
         _approve(next);
-        _reject(payload, EtherFiNode.PQPayloadMismatch.selector);
+        _reject(payload, IEtherFiNode.PQPayloadMismatch.selector);
         _register(next);
         assertTrue(node.pqApproval(key).submitted);
     }
@@ -256,7 +256,7 @@ contract EtherFiNodePQTest is PQNodeSetup {
         node.revokePQ(key);
         manager.unpause();
         vm.stopPrank();
-        _reject(payload, EtherFiNode.NoPQApproval.selector);
+        _reject(payload, IEtherFiNode.NoPQApproval.selector);
     }
 
     function test_onlyTheOperatingTimelockSetsTheQueue() public {
@@ -316,7 +316,7 @@ contract EtherFiNodePQTest is PQNodeSetup {
     function test_rejectsUnexpectedQueueResponse() public {
         _approve(payload);
         vm.mockCall(queue, payload, hex"01");
-        _reject(payload, EtherFiNode.UnexpectedPQQueueResponse.selector);
+        _reject(payload, IEtherFiNode.UnexpectedPQQueueResponse.selector);
     }
 
     function _withThreshold(uint16 threshold) internal view returns (bytes memory changed) {
@@ -332,7 +332,7 @@ contract EtherFiNodePQTest is PQNodeSetup {
 
     function _rejectApproval(bytes memory data) internal {
         vm.prank(safe);
-        vm.expectRevert(EtherFiNode.PQApprovalExists.selector);
+        vm.expectRevert(IEtherFiNode.PQApprovalExists.selector);
         node.approvePQ(key, keccak256(data), uint64(block.timestamp + 1 days));
     }
 }

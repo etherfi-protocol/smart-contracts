@@ -3,6 +3,7 @@ pragma solidity ^0.8.27;
 
 import {PQNodeSetup} from "@tests/common/PQNodeSetup.sol";
 import {EtherFiNode} from "@etherfi/staking/EtherFiNode.sol";
+import {IEtherFiNode} from "@etherfi/staking/interfaces/IEtherFiNode.sol";
 
 /// @dev The fixture pins Ethereum execution-specs bytecode and its first chain 1 validator proof.
 abstract contract PQInteropSetup is PQNodeSetup {
@@ -64,7 +65,7 @@ contract EtherFiNodePQInteropTest is PQInteropSetup {
             empty[i] = 0;
         }
         _approve(empty);
-        vm.expectRevert(EtherFiNode.EmptyPQVRFRoot.selector);
+        vm.expectRevert(IEtherFiNode.EmptyPQVRFRoot.selector);
         _register(empty);
         assertFalse(node.pqApproval(key).submitted);
 

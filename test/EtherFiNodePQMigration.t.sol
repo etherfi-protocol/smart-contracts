@@ -195,7 +195,7 @@ contract EtherFiNodePQMigrationTest is PQInteropSetup {
 
     function test_ConsolidationRequiresExactApprovalAndCannotReplay() public {
         bytes memory data = abi.encodePacked(source, bytes32(0), _pubkey(payload));
-        vm.expectRevert(EtherFiNode.NoPQApproval.selector);
+        vm.expectRevert(IEtherFiNode.NoPQApproval.selector);
         _move(data);
         _approve(data);
         vm.expectRevert(IEtherFiNode.InvalidCaller.selector);
@@ -203,10 +203,10 @@ contract EtherFiNodePQMigrationTest is PQInteropSetup {
         bytes memory other = abi.encodePacked(bytes32(uint256(1) << 255), bytes16(uint128(42)));
         vm.prank(staking);
         manager.linkPubkeyToNode(other, address(node), 3);
-        vm.expectRevert(EtherFiNode.PQPayloadMismatch.selector);
+        vm.expectRevert(IEtherFiNode.PQPayloadMismatch.selector);
         _move(abi.encodePacked(source, bytes32(0), other));
         _move(data);
-        vm.expectRevert(EtherFiNode.PQAlreadySubmitted.selector);
+        vm.expectRevert(IEtherFiNode.PQAlreadySubmitted.selector);
         _move(data);
     }
 
@@ -223,7 +223,7 @@ contract EtherFiNodePQMigrationTest is PQInteropSetup {
     }
 
     function _badMove(bytes memory data) private {
-        vm.expectRevert(EtherFiNode.InvalidPQConsolidation.selector);
+        vm.expectRevert(IEtherFiNode.InvalidPQConsolidation.selector);
         _move(data);
     }
 
@@ -310,7 +310,7 @@ contract EtherFiNodePQMigrationTest is PQInteropSetup {
         bytes memory data = abi.encodePacked(_pubkey(payload), bytes32(0), source);
         _approve(data);
         _move(data);
-        vm.expectRevert(EtherFiNode.PQAlreadySubmitted.selector);
+        vm.expectRevert(IEtherFiNode.PQAlreadySubmitted.selector);
         _register(payload);
         vm.prank(safe);
         node.revokePQ(key);
@@ -332,7 +332,7 @@ contract EtherFiNodePQMigrationTest is PQInteropSetup {
         vm.prank(safe);
         node.revokePQ(key);
         _approve(data);
-        vm.expectRevert(EtherFiNode.PQSourceRegistered.selector);
+        vm.expectRevert(IEtherFiNode.PQSourceRegistered.selector);
         _move(data);
         assertEq(limiter.consumable(moves), 8192e9);
         assertEq(_dequeue().length, 0);
@@ -374,7 +374,7 @@ contract EtherFiNodePQMigrationTest is PQInteropSetup {
 
         _approve(payload);
         _register(payload);
-        vm.expectRevert(EtherFiNode.PQSourceRegistered.selector);
+        vm.expectRevert(IEtherFiNode.PQSourceRegistered.selector);
         _consolidate(registered, source);
         // It can still receive stake and switch to compounding.
         _consolidate(source, registered);
