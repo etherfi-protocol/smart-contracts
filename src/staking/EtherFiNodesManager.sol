@@ -383,10 +383,11 @@ contract EtherFiNodesManager is
     }
 
     /**
-     * @notice Link legacy validator ids that were created before we started tracking pubkeys onchain
-     * @param validatorIds The legacy validator ids to link
-     * @param pubkeys The pubkeys to link the validator ids to
-     * @dev We can delete this method once we have linked all of our legacy validators
+     * @notice Link each signing key to its node using the original ether.fi validator ID.
+     * @param validatorIds Original bid IDs, not beacon indices.
+     * @param pubkeys Legacy BLS keys or eight zero bytes followed by the finalized XMSS key.
+     * @dev Verify the final key and withdrawal address before linking. Links cannot be reassigned.
+     *      Skip existing links off chain. A duplicate reverts the entire batch.
      * @dev Multisig, not executor: this writes the map requestConsolidation trusts to decide a target
      *      is ours, so sharing that role would let one key link its own validator then consolidate
      *      into it.
@@ -478,7 +479,8 @@ contract EtherFiNodesManager is
      * @param nodes The nodes to forward the call to
      * @param data The data to forward the call with
      * @return returnData The return data from the call
-     * @dev This serves to allow us to support minor eigenlayer upgrades without needing to immediately upgrade our contracts.
+     * @dev For pod PQ requests, grant only reviewed selectors to the operating Safe. The node
+     *      sends zero ETH. This route checks neither the arguments nor consolidation capacity.
      */
     function forwardEigenPodCall(address[] calldata nodes, bytes[] calldata data) external whenNotPaused returns (bytes[] memory returnData) {
         _requireForwardingCaller();

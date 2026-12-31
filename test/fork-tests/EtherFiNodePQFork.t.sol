@@ -3,7 +3,7 @@ pragma solidity ^0.8.27;
 
 import {EtherFiNodePQInteropTest} from "@tests/EtherFiNodePQInterop.t.sol";
 import {RoleRegistry} from "@etherfi/governance/RoleRegistry.sol";
-import {IEigenPodTypes} from "@etherfi/interfaces/eigenlayer-interfaces/IEigenPod.sol";
+import {IEigenPod, IEigenPodTypes} from "@etherfi/interfaces/eigenlayer-interfaces/IEigenPod.sol";
 import {EtherFiNode} from "@etherfi/staking/EtherFiNode.sol";
 import {EtherFiNodesManager} from "@etherfi/staking/EtherFiNodesManager.sol";
 import {StakingManager} from "@etherfi/staking/StakingManager.sol";
@@ -15,7 +15,7 @@ contract EtherFiNodePQForkTest is EtherFiNodePQInteropTest {
     address internal constant POD_NODE = 0x74B87A389f7fcC468A472370Dc151264D8b32796;
 
     function setUp() public override {
-        vm.createSelectFork(vm.envString("MAINNET_RPC_URL"), 26_745_801);
+        vm.createSelectFork(vm.envString("MAINNET_RPC_URL"), 26_746_908);
         manager = EtherFiNodesManager(0x8B71140AD2e5d1E7018d2a7f8a288BD3CD38916F);
         node = EtherFiNode(payable(0x393387063500AE94DA411af46feBF5c379B096D8));
         safe = 0x2aCA71020De61bb532008049e1Bd41E451aE8AdC;
@@ -117,5 +117,41 @@ contract EtherFiNodePQForkTest is EtherFiNodePQInteropTest {
         vm.prank(executor);
         manager.requestExecutionLayerTriggeredWithdrawal{value: fee}(reqs);
         assertEq(endpoint.balance, before + fee);
+    }
+
+    /// @dev Exercise a real, read-only pod selector until the EigenLayer PQ ABI is published.
+    function test_forkSafeForwardsOnlyThroughGrantedPodRoutes() public {
+        RoleRegistry registry = RoleRegistry(address(manager.roleRegistry()));
+        assertTrue(registry.hasRole(registry.OPERATION_MULTISIG_ROLE(), safe));
+        assertTrue(
+            registry.hasRole(registry.HOUSEKEEPING_OPERATIONS_ROLE(), safe)
+                || registry.hasRole(registry.EIGENPOD_OPERATIONS_ROLE(), safe),
+            "operating Safe cannot forward"
+        );
+        address[] memory nodes = new address[](1);
+        nodes[0] = POD_NODE;
+        StakingManager staker = StakingManager(payable(staking));
+        if (!staker.deployedEtherFiNodes(POD_NODE)) {
+            vm.prank(safe);
+            staker.backfillExistingEtherFiNodes(nodes);
+        }
+        IEigenPod pod = EtherFiNode(payable(POD_NODE)).getEigenPod();
+        bytes4 selector = IEigenPod.activeValidatorCount.selector;
+        bytes[] memory data = new bytes[](1);
+        data[0] = abi.encodeWithSelector(selector);
+        uint256 expected = pod.activeValidatorCount();
+
+        vm.prank(timelock);
+        manager.updateAllowedForwardedEigenpodCalls(safe, selector, true);
+        vm.prank(safe);
+        bytes[] memory result = manager.forwardEigenPodCall(nodes, data);
+        assertEq(abi.decode(result[0], (uint256)), expected);
+        vm.prank(timelock);
+        manager.updateAllowedForwardedEigenpodCalls(safe, selector, false);
+
+        _allow(safe, selector, address(pod), true);
+        result = _forward(safe, POD_NODE, address(pod), data[0]);
+        assertEq(abi.decode(result[0], (uint256)), expected);
+        _allow(safe, selector, address(pod), false);
     }
 }

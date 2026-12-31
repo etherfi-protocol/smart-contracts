@@ -2,8 +2,16 @@
 
 The [node](../src/staking/EtherFiNode.sol) calls the [EIP-8483](https://eips.ethereum.org/EIPS/eip-8483)
 queue for validators that withdraw to the node itself. EigenPod credentials require the pod to
-submit the request. Both PQ entry points reject pod-backed sources, including retired pods.
+submit the request. The two direct queue methods reject pod-backed sources, including retired pods.
 The existing EIP-7251 route remains separate.
+
+## Audit and deployment
+
+Start review against the pinned fixture. The queue and verifier addresses and code hashes
+are compile-time constants. No role can change them on a live implementation. Before scheduling
+the upgrade, compare both deployed runtimes against the approved hashes and verify the queue
+references that verifier. If either differs, refresh the fixture and constants, review the diff,
+repeat the rehearsal and use the new implementation in the proposal.
 
 ## Before scheduling
 
@@ -38,12 +46,40 @@ The existing EIP-7251 route remains separate.
   before the cutoff. Both request types share one approval. `revokePQ` permits replacement
   but cannot cancel a queued request. Remove selector and limiter grants after reconciliation.
 
+## EigenPod credentials
+
+Use the existing manager forwarders when EigenLayer publishes its methods. The pod must make
+the final call to the queue. Retiring a pod does not change the withdrawal address.
+
+1. Contracts verifies the deployed pod implementation, exact ABI, owner permissions, proof
+   submitter rights and support for active and retired pods. Both forwarders send zero ETH.
+   Stop if the method needs value or the pod cannot submit as the withdrawal address.
+2. Ops checks each node against `deployedEtherFiNodes`, the pod owner and beacon credentials.
+   The Safe can call `backfillExistingEtherFiNodes` for verified missing nodes. Confirm the
+   Safe still holds a forwarding role. At block 26,746,908 it passed this check on a fork.
+3. The operating timelock grants the Safe the reviewed selector via
+   `updateAllowedForwardedEigenpodCalls`. Use `forwardEigenPodCall(nodes, data)` to batch
+   calls to each node's own pod. For a grant restricted to one pod address, use
+   `updateAllowedForwardedExternalCalls` and `forwardExternalCall(nodes, data, pod)`.
+   Grant just the route required. Never target the registration queue through a pod owner.
+4. The Safe signs the exact decoded pod calls. Neither route enforces the direct path's payload
+   approval, target restrictions or rate limit. Check each source, destination, operator,
+   finalized target registration, available room and aggregate exposure before signing.
+   Keep these selectors off automation keys. Simulate from the Safe on a live fork, then
+   reconcile a canary with the pod as queue caller. Revoke both kinds of grants after use.
+5. The fork rehearsal exercises a real read-only pod method. Run it again with the released
+   registration and consolidation methods before submitting any migration requests.
+
 ## After Izar
 
 1. Ops verifies the final 40-byte XMSS public key against the validator index and withdrawal
    address. The Safe links `bytes8(0) || XMSS` to the original bid ID through
    `linkLegacyValidatorIds`. Check the ID resolves to the expected node first. An incorrect
-   link cannot be overwritten. Stop on a missing or conflicting mapping.
+   link cannot be overwritten. Stop on a missing or conflicting mapping. Batch once per
+   surviving validator key, including pod-backed survivors. Skip keys already mapped to the
+   correct node. Duplicate keys revert the entire batch. Reuse the mapping for later partial
+   withdrawals and full exits. Consolidated sources need no new key link. Housekeeping may
+   prepare and reconcile the batch. Only the operating Safe authorizes the links.
 2. The executor calls `requestExecutionLayerTriggeredWithdrawal` with that 48-byte key and
    the exact fee. A positive amount consumes the requested gwei. Zero requests a full exit
    and reserves 8,192 ETH for XMSS or 2,048 ETH for BLS. Check available capacity first.
