@@ -1,86 +1,58 @@
-# Registering validator keys through EtherFiNode
+# Registering and consolidating validators through EtherFiNode
 
-[EtherFiNodePQ](../src/staking/EtherFiNodePQ.sol) is an EtherFiNode beacon implementation that
-submits [EIP-8483](https://eips.ethereum.org/EIPS/eip-8483) registrations. An EIP-8483
-registration gives a validator a post-quantum XMSS signing key. The operating Safe approves the
-exact request on the node, and a housekeeping key relays it. EtherFiNodesManager is unchanged.
+The [node](../src/staking/EtherFiNode.sol) calls the [EIP-8483](https://eips.ethereum.org/EIPS/eip-8483)
+queue for validators that withdraw to the node itself. EigenPod credentials require the pod to
+submit the request. Both PQ entry points reject pod-backed sources, including retired pods.
+The existing EIP-7251 route remains separate.
 
-The relay call is `manager.forwardExternalCall([node], [registerPQ calldata], node)`. The manager
-checks the relayer's role and permission, and the node then calls itself. `registerPQ` rejects
-every other caller. It works only for nodes without an EigenPod, because the queue records the node
-as the source and that must match the validator's withdrawal address.
+## Before scheduling
 
-An older node accepts these calls through its empty fallback and does nothing. A successful
-transaction is therefore not proof of an approval or a submission. Check the node's events.
+1. Contracts verifies the final queue and verifier addresses, runtime hashes and the verifier
+   called by the queue. The constants match the [draft execution fixture](../test/common/eip8483.json).
+   A mismatch requires a new build and review. Confirm the withdrawal format against the
+   [Izar draft](https://github.com/ethereum/consensus-specs/blob/c837e9f46f9911ef181c2b133d87e25b91b1b2f7/specs/izar/beacon-chain.md#L4086-L4149).
+2. Governance checks live timelock delays, roles, limiter capacity and implementation addresses.
+   Simulate both upgrades from the authorized senders on a current fork. Preserve constructor
+   dependencies. Upgrade the manager proxy and the node beacon via StakingManager. Verify
+   implementation hashes and sample withdrawal addresses for nodes with and without pods.
+3. The operating timelock grants the housekeeping relayer each required selector on its specific
+   source node through `updateAllowedForwardedExternalCalls`. For PQ consolidations alone, also
+   allow that node to consume `CONSOLIDATION_REQUEST_LIMIT_ID`. Each move reserves 8,192 ETH
+   in gwei. Review the shared bucket alongside ordinary requests. Never grant raw queue access.
+   Keep the relayer separate from Safe signers.
 
-## Prerequisites
+## Before Izar
 
-- The final queue and leanXMSS verifier addresses, and reviewed hashes of their runtime code.
-- Confirmation that the reviewed queue calls the reviewed verifier.
-- A housekeeping key for the relayer that is separate from every operating Safe signer.
+- Ops checks the BLS index, withdrawal address, operator and manager mapping in finalized state.
+  For `registerPQ`, verify all 2,394 bytes, including the VRF root and sweep threshold in whole ETH.
+  The proof does not bind those two fields.
+- For `requestPQConsolidation`, encode source BLS key, 32 zero bytes and destination BLS key.
+  Confirm a finalized self-registration on the active, non-exiting podless destination. Check
+  capacity after earlier moves. Exclude exiting sources and never schedule both consolidation
+  routes for a source. The contract checks linkage and credentials, not consensus eligibility.
+- The operating Safe calls `approvePQ` with the source pubkey hash, exact payload hash and
+  expiry. Verify stored approval. The relayer simulates and submits
+  `manager.forwardExternalCall([node], [encodedNodeCall], node)` with zero ETH. Expect the
+  payload hash back. An older fallback can return success with empty data.
+- Verify the node event and queue record, then reconcile the latest finalized consensus record
+  before the cutoff. Both request types share one approval. `revokePQ` permits replacement
+  but cannot cancel a queued request. Remove selector and limiter grants after reconciliation.
 
-## Roll out
+## After Izar
 
-1. Contracts deploys `EtherFiNodePQ` with the live node's four constructor addresses and the
-   reviewed queue and verifier values. These values are immutable, so changing one needs another
-   beacon upgrade.
-2. Contracts compares the deployed bytecode with the reviewed build and simulates the upgrade on a
-   current fork.
-3. The upgrade timelock calls `StakingManager.upgradeEtherFiNode`. This upgrades all proxies on
-   that beacon. Check the existing pod and withdrawal addresses through representative proxies.
-4. Contracts confirms that the beacon returns the new implementation, and that `pqQueue()` and
-   `pqVerifier()` return the reviewed addresses through a node proxy.
-5. After step 4 passes, the operating timelock calls `updateAllowedForwardedExternalCalls` once per
-   node, with the relayer, `EtherFiNodePQ.registerPQ.selector`, the node as target, and `true`.
-   Never grant a permission that targets the queue. The node rejects those forwards as well.
-6. Ops registers one validator as a canary. Verify the queue record before widening submission.
-   During pre-registration, consensus cannot yet accept a queued record. Rehearse the full
-   transition on a devnet and require finalized registration before routing stake to the target.
+1. Ops verifies the final 40-byte XMSS public key against the validator index and withdrawal
+   address. The Safe links `bytes8(0) || XMSS` to the original bid ID through
+   `linkLegacyValidatorIds`. Check the ID resolves to the expected node first. An incorrect
+   link cannot be overwritten. Stop on a missing or conflicting mapping.
+2. The executor calls `requestExecutionLayerTriggeredWithdrawal` with that 48-byte key and
+   the exact fee. A positive amount consumes the requested gwei. Zero requests a full exit
+   and reserves 8,192 ETH for XMSS or 2,048 ETH for BLS. Check available capacity first.
+   The manager retains historical links and cannot detect a stale key or fork phase.
+3. Verify consensus acceptance and reconcile the payout separately. Test the live EigenPod
+   implementation before using that route. Automatic excess sweeps need no request.
 
-At block 26,745,801 the upgrade delay was ten days and the operating delay was two days.
-Governance can schedule the permission change during the upgrade delay. Execute the grant
-only after verifying the new implementation. No new role grant or BLS prefix grant is needed.
+## Rehearsal
 
-Any later beacon upgrade must keep this code. Returning to plain `EtherFiNode` removes the block on
-queue forwards and makes relays succeed without doing anything.
-
-## Register a validator
-
-1. Ops checks the validator index, BLS public key and withdrawal address against finalized beacon
-   state and the manager's mapping.
-2. The Safe signers verify all 2,394 bytes against the operator's authenticated manifest,
-   including BLS and XMSS keys, VRF root, sweep threshold and proof. The threshold is in whole
-   ETH, from 32 through 8,192. The proof does not cover the VRF
-   root or the threshold, so confirm both separately.
-3. The Safe calls `approvePQ` on the node with the manager's `calculateValidatorPubkeyHash` result,
-   the Keccak-256 hash of the request, and a Unix deadline before the
-   [EIP-8588 cutoff](https://eips.ethereum.org/EIPS/eip-8588).
-4. Ops confirms that the node emitted `PQRegistrationApproved` and that `pqApproval` returns the
-   expected hash.
-5. The relayer simulates the forward, checks that it returns the 32-byte request hash, and sends it.
-6. The relayer confirms that the receipt contains `PQRegistrationSubmitted`, emitted by the node
-   address, with the expected public key hash and request hash.
-7. Match the queue's log against the node address and approved fields. Ops tracks queue
-   inclusion, consensus acceptance and finality separately. On a timeout, reconcile logs and
-   approval state before retrying. Do not let the sender approve its own replacement.
-
-A registration is done when finalized beacon state shows the approved XMSS key, VRF root and
-threshold for that validator index.
-
-## Stop and recover
-
-- To stop one registration, the Safe calls `revokePQ` on the node. This works while the manager is
-  paused, but it cannot cancel a request that has reached the queue.
-- To stop the relayer, use the registry's `revokeFast` on its housekeeping role. This also stops the
-  key's other housekeeping jobs. The operating timelock can remove only the node permission, after
-  its delay.
-- Pausing the manager stops all registrations, but it also stops exits and other node operations.
-- A reverted submission keeps its approval. A successful one marks the approval as submitted, and
-  the Safe must revoke it before approving a replacement.
-
-After the last registration is final, remove every relay permission and reconcile each validator.
-
-Run `forge test --use 0.8.27 --match-path 'test/EtherFiNodePQ*.t.sol'` for local coverage.
-With an archive-capable `MAINNET_RPC_URL`, run
-`forge test --use 0.8.27 --match-contract EtherFiNodePQForkTest`. The fork tests use a
-synthetic validator link and Ethereum's draft fixture. They do not exercise consensus intake.
+Run `forge test --match-path 'test/EtherFiNodePQ*.t.sol'` and, with an archive RPC,
+`forge test --match-contract EtherFiNodePQForkTest`. The fork uses synthetic validator links
+and fixture code. Rehearse consensus intake, replacements, migration and payouts on a devnet.

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.27;
 
+import {EtherFiNodesManager} from "@etherfi/staking/EtherFiNodesManager.sol";
 import {IEtherFiNode} from "@etherfi/staking/interfaces/IEtherFiNode.sol";
 import {IEtherFiNodesManager} from "@etherfi/staking/interfaces/IEtherFiNodesManager.sol";
 import {ILiquidityPool} from "@etherfi/core/interfaces/ILiquidityPool.sol";
@@ -20,6 +21,61 @@ contract EtherFiNode is IEtherFiNode {
     //-----------------------------  Storage  -----------------------------------
     //---------------------------------------------------------------------------
     LegacyNodeState legacyState; // all legacy state in this contract has been deprecated
+
+    struct PQApproval {
+        bytes32 payloadHash;
+        uint64 deadline;
+        bool submitted;
+    }
+
+    /// @dev Namespaced so it cannot collide with the slots used by legacy node versions.
+    struct PQStorage {
+        mapping(bytes32 pubkeyHash => PQApproval) approvals;
+    }
+
+    bytes32 private constant PQ_STORAGE_SLOT = keccak256("etherFiNode.pqRegistration.storage");
+    uint256 private constant PQ_REQUEST_LENGTH = 2394;
+    uint16 private constant MIN_SWEEP_THRESHOLD_ETH = 32;
+    uint16 private constant MAX_SWEEP_THRESHOLD_ETH = 8192;
+
+    // Ethereum execution-specs ad16ad09. Verify both deployments before the beacon upgrade.
+    address public constant pqQueue = 0x8b60B223EedAaffD3d87794C0233a8cB540a8483;
+    address public constant pqVerifier = 0xF6CC809047689a1aDf3cee4F53D6F1aA980c8483;
+    bytes32 public constant pqQueueCodeHash =
+        0x41b415a30bf54531b9d83eff972e923f1f0ac593f7ea68250da2c995b6941726;
+    bytes32 public constant pqVerifierCodeHash =
+        0xd3ac6a26159bcd73f8cca31bc226f7d03d16c3ade23630c7f7f2073e1a85a560;
+
+    error InvalidPQConsolidation();
+    error InvalidPQApproval();
+    error PQApprovalExists();
+    error NoPQApproval();
+    error PQApprovalExpired();
+    error PQAlreadySubmitted();
+    error PQPayloadMismatch();
+    error InvalidPQRegistration();
+    error InvalidPQThreshold();
+    error PQValidatorNotLinked();
+    error PQNodeHasPod();
+    error PQCodeMismatch();
+    error UnexpectedPQQueueResponse();
+
+    event PQConsolidationSubmitted(
+        bytes32 indexed sourceHash, bytes32 indexed targetHash, bytes32 indexed payloadHash
+    );
+    event PQRegistrationApproved(
+        bytes32 indexed pubkeyHash, bytes32 indexed payloadHash, uint64 deadline
+    );
+    event PQRegistrationRevoked(bytes32 indexed pubkeyHash, bytes32 indexed payloadHash);
+    event PQRegistrationSubmitted(bytes32 indexed pubkeyHash, bytes32 indexed payloadHash);
+
+    modifier onlyOperatingMultisig() {
+        // Read through the manager so the node always follows the registry the manager uses.
+        EtherFiNodesManager(address(etherFiNodesManager))
+            .roleRegistry()
+            .onlyOperatingMultisig(msg.sender);
+        _;
+    }
 
     //--------------------------------------------------------------------------------------
     //-----------------------------  IMMUTABLES  --------------------------------------------
@@ -67,9 +123,158 @@ contract EtherFiNode is IEtherFiNode {
     //--------------------------------------------------------------------------------------
     /**
      * @notice Fallback function to receive ETH
-     * @dev using fallback instead of receive here as nodes are expected to receive ETH from flows with non-empty calldata
+     * @dev Legacy flows may send ETH with non-empty calldata.
      */
     fallback() external payable {}
+
+    receive() external payable {}
+
+    /// @notice Authorize one exact registration or consolidation for a podless validator.
+    /// @param pubkeyHash The manager's hash of the 48-byte BLS public key.
+    /// @param payloadHash Keccak-256 of the entire request. This binds fields outside the proof
+    ///        including the VRF root and sweep threshold, or the consolidation destination.
+    /// @param deadline Timestamp from which the approval can no longer be used.
+    function approvePQ(bytes32 pubkeyHash, bytes32 payloadHash, uint64 deadline)
+        external
+        onlyOperatingMultisig
+    {
+        PQApproval storage approval = _pqStorage().approvals[pubkeyHash];
+        if (approval.payloadHash != 0) revert PQApprovalExists();
+        if (payloadHash == 0) revert InvalidPQApproval();
+        _checkPQDeadline(deadline);
+        _checkPQValidator(pubkeyHash);
+
+        approval.payloadHash = payloadHash;
+        approval.deadline = deadline;
+        // The registry, manager and pod lookups use STATICCALL.
+        // forge-lint: disable-next-line(reentrancy-events)
+        emit PQRegistrationApproved(pubkeyHash, payloadHash, deadline);
+    }
+
+    /// @notice Clear an unused, expired or submitted approval so that another can replace it.
+    /// @dev This cannot cancel a request that has already reached the queue.
+    function revokePQ(bytes32 pubkeyHash) external onlyOperatingMultisig {
+        mapping(bytes32 => PQApproval) storage approvals = _pqStorage().approvals;
+        bytes32 payloadHash = approvals[pubkeyHash].payloadHash;
+        if (payloadHash == 0) revert NoPQApproval();
+
+        delete approvals[pubkeyHash];
+        // The only external interaction is a static role check.
+        // forge-lint: disable-next-line(reentrancy-events)
+        emit PQRegistrationRevoked(pubkeyHash, payloadHash);
+    }
+
+    /// @notice Submit one approved registration to the queue with this node as the caller.
+    /// @dev Only callable by the node itself, through the manager's `forwardExternalCall`.
+    ///      Queue inclusion does not mean that consensus accepted the registration.
+    /// @return payloadHash The submitted hash. An older implementation returns no data.
+    function registerPQ(bytes calldata payload) external returns (bytes32 payloadHash) {
+        if (msg.sender != address(this)) revert InvalidCaller();
+        // A zero XMSS key marks a consolidation in this queue.
+        if (
+            payload.length != PQ_REQUEST_LENGTH || bytes8(payload[:8]) == 0
+                || bytes32(payload[48:80]) == 0
+        ) {
+            revert InvalidPQRegistration();
+        }
+        uint16 threshold = uint16(bytes2(payload[128:130]));
+        if (threshold < MIN_SWEEP_THRESHOLD_ETH || threshold > MAX_SWEEP_THRESHOLD_ETH) {
+            revert InvalidPQThreshold();
+        }
+
+        bytes32 pubkeyHash = _pubkeyHash(payload[:48]);
+        payloadHash = _consumePQApproval(pubkeyHash, payload);
+        _checkPQCode(pqVerifier, pqVerifierCodeHash);
+        _submitPQ(payload);
+        // Emit only after the queue has accepted the request.
+        // forge-lint: disable-next-line(reentrancy-events)
+        emit PQRegistrationSubmitted(pubkeyHash, payloadHash);
+    }
+
+    /// @notice Queue an Izar consolidation into a different linked, podless validator.
+    /// @dev The Safe verifies the target's finalized registration and remaining capacity first.
+    function requestPQConsolidation(bytes calldata payload) external returns (bytes32 payloadHash) {
+        if (msg.sender != address(this)) revert InvalidCaller();
+        if (
+            payload.length != 128 || bytes32(payload[48:80]) != 0 || bytes8(payload[:8]) == 0
+                || bytes8(payload[80:88]) == 0
+        ) revert InvalidPQConsolidation();
+
+        bytes32 source = _pubkeyHash(payload[:48]);
+        bytes32 target = _pubkeyHash(payload[80:]);
+        IEtherFiNode destination = etherFiNodesManager.etherFiNodeFromPubkeyHash(target);
+        if (source == target || address(destination) == address(0)) {
+            revert InvalidPQConsolidation();
+        }
+        if (
+            etherFiNodesManager.withdrawalCredentialTarget(address(destination))
+                != address(destination)
+        ) revert InvalidPQConsolidation();
+
+        payloadHash = _consumePQApproval(source, payload);
+        EtherFiNodesManager manager = EtherFiNodesManager(address(etherFiNodesManager));
+        // Reserve the maximum amount the destination could accept at the fork.
+        manager.rateLimiter()
+            .consume(
+                manager.CONSOLIDATION_REQUEST_LIMIT_ID(), uint64(MAX_SWEEP_THRESHOLD_ETH) * 1 gwei
+            );
+        _submitPQ(payload);
+        // forge-lint: disable-next-line(reentrancy-events)
+        emit PQConsolidationSubmitted(source, target, payloadHash);
+    }
+
+    /// @dev Both request types replace the same consensus record. Require explicit revocation
+    ///      before authorizing a replacement, even when changing request type.
+    function _consumePQApproval(bytes32 pubkeyHash, bytes calldata payload)
+        private
+        returns (bytes32 payloadHash)
+    {
+        payloadHash = keccak256(payload);
+        PQApproval storage approval = _pqStorage().approvals[pubkeyHash];
+        if (approval.payloadHash == 0) revert NoPQApproval();
+        if (approval.submitted) revert PQAlreadySubmitted();
+        if (approval.payloadHash != payloadHash) revert PQPayloadMismatch();
+        _checkPQDeadline(approval.deadline);
+        _checkPQValidator(pubkeyHash);
+        approval.submitted = true;
+    }
+
+    function _submitPQ(bytes calldata payload) private {
+        _checkPQCode(pqQueue, pqQueueCodeHash);
+        bytes memory result = LibCall.callContract(pqQueue, 0, payload);
+        if (result.length != 0) revert UnexpectedPQQueueResponse();
+    }
+
+    /// @notice Returns the approval recorded for a validator, or zero values when there is none.
+    function pqApproval(bytes32 pubkeyHash) external view returns (PQApproval memory) {
+        return _pqStorage().approvals[pubkeyHash];
+    }
+
+    function _checkPQDeadline(uint64 deadline) private view {
+        // EIP-8588 disables registration by execution block timestamp on the same chain.
+        // forge-lint: disable-next-line(block-timestamp)
+        if (block.timestamp >= deadline) revert PQApprovalExpired();
+    }
+
+    /// @dev The queue records this node as the source address, which must be the validator's
+    ///      withdrawal address. That holds only when the key is linked here and there is no pod.
+    function _checkPQValidator(bytes32 pubkeyHash) private view {
+        if (address(etherFiNodesManager.etherFiNodeFromPubkeyHash(pubkeyHash)) != address(this)) {
+            revert PQValidatorNotLinked();
+        }
+        if (address(getEigenPod()) != address(0)) revert PQNodeHasPod();
+    }
+
+    function _checkPQCode(address target, bytes32 expected) private view {
+        if (target.code.length == 0 || target.codehash != expected) revert PQCodeMismatch();
+    }
+
+    function _pqStorage() private pure returns (PQStorage storage $) {
+        bytes32 slot = PQ_STORAGE_SLOT;
+        assembly {
+            $.slot := slot
+        }
+    }
 
     //--------------------------------------------------------------------------------------
     //---------------------------- OPERATIONAL FUNCTIONS  ----------------------------------
@@ -286,12 +491,9 @@ contract EtherFiNode is IEtherFiNode {
      * @dev Only the etherFi nodes manager can call this function
      * @return The result of the call
      */
-    function forwardExternalCall(address to, bytes calldata data)
-        public
-        virtual
-        onlyEtherFiNodesManager
-        returns (bytes memory)
-    {
+    function forwardExternalCall(address to, bytes calldata data) external onlyEtherFiNodesManager returns (bytes memory) {
+        // Only the approved entry points may submit EIP-8483 payloads.
+        if (to == pqQueue) revert ForwardedCallNotAllowed();
         // A node's pod is fixed at instantiation, and the credential resolver treats pod-or-no-pod as
         // immutable. Block createPod()/stake() on the EigenPodManager from ever being forwarded here:
         // otherwise a whitelisted forwarding entry could attach a pod to a funded pod-less node and
@@ -342,7 +544,7 @@ contract EtherFiNode is IEtherFiNode {
 
     /// @dev EIP-7251 takes 96 bytes total, which a 47-byte source and 49-byte target also satisfy,
     ///      so the predeploy alone cannot reject a malformed pair.
-    function _pubkeyHash(bytes calldata pubkey) internal pure returns (bytes32) {
+    function _pubkeyHash(bytes calldata pubkey) private pure returns (bytes32) {
         if (pubkey.length != VALIDATOR_PUBKEY_LENGTH) revert InvalidPubKeyLength();
         return sha256(abi.encodePacked(pubkey, bytes16(0)));
     }

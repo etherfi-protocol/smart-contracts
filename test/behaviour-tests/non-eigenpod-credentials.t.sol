@@ -500,24 +500,31 @@ contract NonEigenPodCredentialsTest is PreludeTest {
         IEtherFiNode(node).requestConsolidation{value: fee}(requests);
     }
 
+    function _linkedLivePod() private returns (IEtherFiNode node, IEigenPod pod) {
+        bytes32 key = etherFiNodesManager.calculateValidatorPubkeyHash(PK_16171);
+        if (address(etherFiNodesManager.etherFiNodeFromPubkeyHash(key)) == address(0)) {
+            bytes[] memory pubkeys = new bytes[](1);
+            uint256[] memory legacyIds = new uint256[](1);
+            pubkeys[0] = PK_16171;
+            legacyIds[0] = 51715;
+            vm.prank(admin);
+            etherFiNodesManager.linkLegacyValidatorIds(legacyIds, pubkeys);
+        }
+        (node, pod) = _resolvePod(PK_16171);
+        assertEq(address(node), etherFiNodesManager.etherfiNodeAddress(51715));
+    }
+
     /// @dev Pins why the source guard is skipped on a live pod: the pod rejects unproven sources.
     ///      Asserts deployed behaviour, which the interface docs contradict.
     function test_livePod_rejectsAForeignSourceInABatch() public {
-        bytes[] memory pubkeys = new bytes[](1);
-        uint256[] memory legacyIds = new uint256[](1);
-        pubkeys[0] = PK_16171;
-        legacyIds[0] = 51715;
-        vm.prank(admin); // OPERATION_MULTISIG_ROLE for linkLegacyValidatorIds
-        etherFiNodesManager.linkLegacyValidatorIds(legacyIds, pubkeys);
-
-        (, IEigenPod pod) = _resolvePod(pubkeys[0]);
+        (, IEigenPod pod) = _linkedLivePod();
 
         // A validator on another node, so unknown to this pod
         vm.prank(admin);
         TestValidator memory foreign = _validatorOn(stakingManager.instantiateEtherFiNode(true), 14);
 
         IEigenPodTypes.WithdrawalRequest[] memory requests = new IEigenPodTypes.WithdrawalRequest[](2);
-        requests[0] = IEigenPodTypes.WithdrawalRequest({pubkey: pubkeys[0], amountGwei: 0});
+        requests[0] = IEigenPodTypes.WithdrawalRequest({pubkey: PK_16171, amountGwei: 0});
         requests[1] = IEigenPodTypes.WithdrawalRequest({pubkey: foreign.pubkey, amountGwei: 0});
 
         _setExitRateLimit(10_000 ether, 10_000 ether);
@@ -531,19 +538,13 @@ contract NonEigenPodCredentialsTest is PreludeTest {
 
     /// @dev Rejected on the pod-backed path too, by our guard now; the pod used to catch it.
     function test_livePod_rejectsAForeignConsolidationTarget() public {
-        bytes[] memory pubkeys = new bytes[](1);
-        uint256[] memory legacyIds = new uint256[](1);
-        pubkeys[0] = PK_16171;
-        legacyIds[0] = 51715;
-        vm.prank(admin); // OPERATION_MULTISIG_ROLE for linkLegacyValidatorIds
-        etherFiNodesManager.linkLegacyValidatorIds(legacyIds, pubkeys);
-
-        (, IEigenPod pod) = _resolvePod(pubkeys[0]);
+        (, IEigenPod pod) = _linkedLivePod();
 
         // Stands in for an attacker-owned validator: never proven into this pod
         bytes memory foreignTarget = abi.encodePacked(bytes32(keccak256("attacker")), bytes16(uint128(1)));
 
-        IEigenPodTypes.ConsolidationRequest[] memory requests = _consolidation(pubkeys[0], foreignTarget);
+        IEigenPodTypes.ConsolidationRequest[] memory requests =
+            _consolidation(PK_16171, foreignTarget);
         uint256 fee = pod.getConsolidationRequestFee();
         vm.deal(elExiter, fee);
 
@@ -587,17 +588,9 @@ contract NonEigenPodCredentialsTest is PreludeTest {
     /// @dev A second log would double-count for topic-wide subscribers. Live validator: a pod
     ///      rejects unproven sources.
     function test_podBacked_nodeDoesNotDuplicateThePodsRequestEvent() public {
-        bytes[] memory pubkeys = new bytes[](1);
-        uint256[] memory legacyIds = new uint256[](1);
-        pubkeys[0] = PK_16171;
-        legacyIds[0] = 51715;
+        (IEtherFiNode node, IEigenPod pod) = _linkedLivePod();
 
-        vm.prank(admin); // OPERATION_MULTISIG_ROLE for linkLegacyValidatorIds
-        etherFiNodesManager.linkLegacyValidatorIds(legacyIds, pubkeys);
-
-        (IEtherFiNode node, IEigenPod pod) = _resolvePod(pubkeys[0]);
-
-        IEigenPodTypes.ConsolidationRequest[] memory requests = _consolidation(pubkeys[0], pubkeys[0]);
+        IEigenPodTypes.ConsolidationRequest[] memory requests = _consolidation(PK_16171, PK_16171);
         uint256 fee = pod.getConsolidationRequestFee();
 
         vm.recordLogs();

@@ -47,7 +47,8 @@ contract EtherFiNodesManager is
     bytes32 public constant UNRESTAKING_LIMIT_ID = keccak256("UNRESTAKING_LIMIT_ID");
     bytes32 public constant EXIT_REQUEST_LIMIT_ID = keccak256("EXIT_REQUEST_LIMIT_ID");
     bytes32 public constant CONSOLIDATION_REQUEST_LIMIT_ID = keccak256("CONSOLIDATION_REQUEST_LIMIT_ID");
-    // maximum exitable balance in gwei
+    // BLS validators use the pre-Izar maximum. XMSS full exits reserve the Izar maximum.
+    uint256 private constant XMSS_FULL_EXIT_GWEI = 8_192_000_000_000;
     uint256 public constant FULL_EXIT_GWEI = 2_048_000_000_000;
     uint256 public constant VALIDATOR_PUBKEY_LENGTH = 48;
 
@@ -232,7 +233,7 @@ contract EtherFiNodesManager is
      *      from the 1 ETH deposit. A pre-activation request succeeds here but consensus discards it,
      *      after paying the fee and consuming rate limit. Callers must confirm activation.
      * @param requests Array of WithdrawalRequest:
-     *        - pubkey: 48-byte BLS pubkey
+     *        - pubkey: linked BLS key or bytes8(0) followed by the finalized 40-byte XMSS key
      *        - amountGwei: 0 for full exit, >0 for partial to pod
      * @custom:fee Send EXACT ETH to cover sum of (feePerPod * requestsForPod).
      */
@@ -506,13 +507,17 @@ contract EtherFiNodesManager is
      * @return totalGwei The total Gwei to rate limit
      */
     function _getTotalEthRequested (IEigenPod.WithdrawalRequest[] calldata requests) internal pure returns (uint256) {
-        uint256 totalGwei;
+        uint256 totalGwei = 0;
         for (uint256 i = 0; i < requests.length; ++i) {
-            uint256 gweiAmount = requests[i].amountGwei == 0
-                ? FULL_EXIT_GWEI
-                : uint256(requests[i].amountGwei);
-
-            totalGwei += gweiAmount;
+            IEigenPod.WithdrawalRequest calldata request = requests[i];
+            uint64 amount = request.amountGwei;
+            if (amount != 0) {
+                totalGwei += amount;
+            } else {
+                // Izar uses the first eight bytes as the key type. Forward all 48 bytes.
+                // forge-lint: disable-next-line(unsafe-typecast)
+                totalGwei += bytes8(request.pubkey) == 0 ? XMSS_FULL_EXIT_GWEI : FULL_EXIT_GWEI;
+            }
         }
         return totalGwei;
     }
@@ -646,14 +651,8 @@ contract EtherFiNodesManager is
         address target = _credentialTarget(node);
         // Refuse to bake credentials against a retired pod: a validator created here could never
         // verify its credentials or checkpoint, so its 32 ETH would be stranded behind a dead pod.
-        // Only the creation paths call this validated resolver; the request paths use
-        // _credentialTarget directly, so validators already live on a since-retired pod are
-        // unaffected. try/catch leaves pre-v1.14 pods (no restakingDisabled() selector) as before.
-        if (target != node) {
-            try IEigenPod(target).restakingDisabled() returns (bool disabled) {
-                if (disabled) revert PodRetired();
-            } catch {}
-        }
+        // Existing validators on retired pods can still withdraw via _credentialTarget.
+        if (target != node && _podRestakingDisabled(target)) revert PodRetired();
         return target;
     }
 

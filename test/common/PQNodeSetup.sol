@@ -1,22 +1,23 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.27;
 
+import {EtherFiRateLimiter} from "@etherfi/governance/rate-limiting/EtherFiRateLimiter.sol";
 import {Test} from "forge-std/Test.sol";
 import {BeaconProxy} from "@openzeppelin/contracts/proxy/beacon/BeaconProxy.sol";
 import {UpgradeableBeacon} from "@openzeppelin/contracts/proxy/beacon/UpgradeableBeacon.sol";
 import {ERC1967Proxy} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Proxy.sol";
 import {RoleRegistry} from "@etherfi/governance/RoleRegistry.sol";
 import {EtherFiNode} from "@etherfi/staking/EtherFiNode.sol";
-import {EtherFiNodePQ} from "@etherfi/staking/EtherFiNodePQ.sol";
 import {EtherFiNodesManager} from "@etherfi/staking/EtherFiNodesManager.sol";
 import {IStakingManager} from "@etherfi/staking/interfaces/IStakingManager.sol";
 import {IEigenPodManager} from "@etherfi/interfaces/eigenlayer-interfaces/IEigenPodManager.sol";
 
-/// @dev Beacon-proxied nodes behind the unmodified manager, starting on the current implementation.
+/// @dev Beacon-proxied nodes behind the manager and shared rate limiter.
 abstract contract PQNodeSetup is Test {
     EtherFiNodesManager internal manager;
-    EtherFiNodePQ internal node;
+    EtherFiNode internal node;
     RoleRegistry internal roles;
+    EtherFiRateLimiter internal limiter;
     UpgradeableBeacon internal beacon;
     address internal relayer = makeAddr("housekeeping relayer");
     address internal safe = makeAddr("operating safe");
@@ -36,7 +37,8 @@ abstract contract PQNodeSetup is Test {
         roles.grantRole(roles.OPERATION_MULTISIG_ROLE(), safe);
         roles.grantRole(roles.OPERATION_TIMELOCK_ROLE(), timelock);
         roles.grantRole(roles.HOUSEKEEPING_OPERATIONS_ROLE(), relayer);
-        manager = new EtherFiNodesManager(staking, address(roles), address(0));
+        limiter = new EtherFiRateLimiter(address(roles), address(0), address(0));
+        manager = new EtherFiNodesManager(staking, address(roles), address(limiter));
         beacon = new UpgradeableBeacon(address(_currentImplementation()));
         node = _newNode();
     }
@@ -45,27 +47,8 @@ abstract contract PQNodeSetup is Test {
         return new EtherFiNode(address(0), address(manager), podManager, address(0));
     }
 
-    function _pqImplementation(EtherFiNodePQ.PQConfig memory config)
-        internal
-        returns (EtherFiNodePQ)
-    {
-        return new EtherFiNodePQ(address(0), address(manager), podManager, address(0), config);
-    }
-
-    function _upgradeToPQ(address queue, address verifier) internal {
-        beacon.upgradeTo(address(_pqImplementation(_config(queue, verifier))));
-    }
-
-    function _config(address queue, address verifier)
-        internal
-        view
-        returns (EtherFiNodePQ.PQConfig memory)
-    {
-        return EtherFiNodePQ.PQConfig(queue, queue.codehash, verifier, verifier.codehash);
-    }
-
-    function _newNode() internal returns (EtherFiNodePQ created) {
-        created = EtherFiNodePQ(payable(address(new BeaconProxy(address(beacon), ""))));
+    function _newNode() internal returns (EtherFiNode created) {
+        created = EtherFiNode(payable(address(new BeaconProxy(address(beacon), ""))));
         vm.mockCall(
             staking,
             abi.encodeCall(IStakingManager.deployedEtherFiNodes, (address(created))),
@@ -100,7 +83,7 @@ abstract contract PQNodeSetup is Test {
     }
 
     function _allowRelay(address caller, bool allowed) internal {
-        _allow(caller, EtherFiNodePQ.registerPQ.selector, address(node), allowed);
+        _allow(caller, EtherFiNode.registerPQ.selector, address(node), allowed);
     }
 
     function _approve(bytes memory payload) internal {
@@ -111,10 +94,7 @@ abstract contract PQNodeSetup is Test {
 
     function _register(bytes memory payload) internal returns (bytes[] memory) {
         return _forward(
-            relayer,
-            address(node),
-            address(node),
-            abi.encodeCall(EtherFiNodePQ.registerPQ, (payload))
+            relayer, address(node), address(node), abi.encodeCall(EtherFiNode.registerPQ, (payload))
         );
     }
 

@@ -1,0 +1,233 @@
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.27;
+
+import {PQInteropSetup} from "@tests/EtherFiNodePQInterop.t.sol";
+import {EtherFiNode} from "@etherfi/staking/EtherFiNode.sol";
+import {IEtherFiNode} from "@etherfi/staking/interfaces/IEtherFiNode.sol";
+import {
+    IEtherFiRateLimiter
+} from "@etherfi/governance/rate-limiting/interfaces/IEtherFiRateLimiter.sol";
+import {IEigenPod, IEigenPodTypes} from "@etherfi/interfaces/eigenlayer-interfaces/IEigenPod.sol";
+
+contract EtherFiNodePQMigrationTest is PQInteropSetup {
+    bytes4 private constant MOVE = EtherFiNode.requestPQConsolidation.selector;
+    bytes32 internal moves;
+    bytes32 internal exits;
+    bytes internal source;
+    address internal executor = makeAddr("executor");
+
+    function setUp() public override {
+        super.setUp();
+        source = abi.encodePacked(bytes32(uint256(1) << 255), bytes16(uint128(7)));
+        vm.prank(staking);
+        manager.linkPubkeyToNode(source, address(node), 2);
+        _allow(relayer, MOVE, address(node), true);
+        roles.grantRole(roles.EXECUTOR_OPERATIONS_ROLE(), executor);
+        vm.deal(executor, 1 ether);
+        moves = manager.CONSOLIDATION_REQUEST_LIMIT_ID();
+        exits = manager.EXIT_REQUEST_LIMIT_ID();
+        vm.startPrank(timelock);
+        limiter.createNewLimiter(moves, 8192e9, 1);
+        limiter.createNewLimiter(exits, 8192e9, 1);
+        limiter.updateConsumers(moves, address(node), true);
+        limiter.updateConsumers(exits, address(manager), true);
+        vm.stopPrank();
+    }
+
+    function _move(bytes memory data) private returns (bytes[] memory) {
+        return _forward(relayer, address(node), address(node), abi.encodeWithSelector(MOVE, data));
+    }
+
+    function test_PQConsolidationUsesTheSourceNodeAndSharedLimit() public {
+        _approve(payload);
+        _register(payload);
+        _dequeue();
+        bytes memory data = abi.encodePacked(source, bytes32(0), _pubkey(payload));
+        _approve(data);
+        bytes[] memory result = _move(data);
+        assertEq(result[0], abi.encode(keccak256(data)));
+        assertEq(_dequeue(), abi.encodePacked(address(node), data, bytes2(0)));
+        assertEq(limiter.consumable(moves), 0);
+    }
+
+    function _linkXMSS() internal returns (bytes memory xmss) {
+        bytes memory data = payload;
+        xmss = new bytes(48);
+        for (uint256 i; i < 40; ++i) {
+            xmss[i + 8] = data[i + 48];
+        }
+        uint256[] memory ids = new uint256[](1);
+        ids[0] = 1;
+        bytes[] memory keys = new bytes[](1);
+        keys[0] = xmss;
+        vm.prank(safe);
+        manager.linkLegacyValidatorIds(ids, keys);
+        assertEq(address(manager.etherFiNodeFromPubkeyHash(key)), address(node));
+    }
+
+    function _withdraw(bytes memory pubkey, uint64 amount) private {
+        IEigenPodTypes.WithdrawalRequest[] memory requests =
+            new IEigenPodTypes.WithdrawalRequest[](1);
+        requests[0] = IEigenPodTypes.WithdrawalRequest(pubkey, amount);
+        vm.prank(executor);
+        manager.requestExecutionLayerTriggeredWithdrawal{value: 1}(requests);
+    }
+
+    function test_XMSSFullExitUses8192ETH() public {
+        bytes memory xmss = _linkXMSS();
+        address endpoint = node.WITHDRAWAL_REQUEST_PREDEPLOY();
+        vm.mockCall(endpoint, bytes(""), abi.encode(uint256(1)));
+        vm.expectCall(endpoint, 1, abi.encodePacked(xmss, uint64(0)));
+        _withdraw(xmss, 0);
+        assertEq(limiter.consumable(exits), 0);
+    }
+
+    function test_XMSSPartialWithdrawalChargesOnlyRequestedAmount() public {
+        bytes memory xmss = _linkXMSS();
+        address endpoint = node.WITHDRAWAL_REQUEST_PREDEPLOY();
+        vm.mockCall(endpoint, bytes(""), abi.encode(uint256(1)));
+        vm.expectCall(endpoint, 1, abi.encodePacked(xmss, uint64(500e9)));
+        _withdraw(xmss, 500e9);
+        assertEq(limiter.consumable(exits), 7692e9);
+    }
+
+    function test_BLSFullExitRetainsLegacyCharge() public {
+        address endpoint = node.WITHDRAWAL_REQUEST_PREDEPLOY();
+        vm.mockCall(endpoint, bytes(""), abi.encode(uint256(1)));
+        vm.expectCall(endpoint, 1, abi.encodePacked(source, uint64(0)));
+        _withdraw(source, 0);
+        assertEq(limiter.consumable(exits), 6144e9);
+    }
+
+    function test_XMSSFullExitFailsWithOnlyLegacyCapacity() public {
+        bytes memory xmss = _linkXMSS();
+        vm.prank(timelock);
+        limiter.setRemaining(exits, 2048e9);
+        vm.expectRevert(IEtherFiRateLimiter.LimitExceeded.selector);
+        _withdraw(xmss, 0);
+    }
+
+    function test_XMSSWithdrawalForwardsExactKeyAndFeeToPod() public {
+        bytes memory xmss = _linkXMSS();
+        address pod = makeAddr("pod");
+        _setPod(address(node), pod);
+        vm.mockCall(pod, abi.encodeCall(IEigenPod.restakingDisabled, ()), abi.encode(false));
+        vm.mockCall(
+            pod, abi.encodeCall(IEigenPod.getWithdrawalRequestFee, ()), abi.encode(uint256(1))
+        );
+        IEigenPodTypes.WithdrawalRequest[] memory reqs = new IEigenPodTypes.WithdrawalRequest[](1);
+        reqs[0] = IEigenPodTypes.WithdrawalRequest(xmss, 32e9);
+        bytes memory callData = abi.encodeCall(IEigenPod.requestWithdrawal, (reqs));
+        vm.mockCall(pod, callData, bytes(""));
+        vm.expectCall(pod, 1, callData);
+        _withdraw(xmss, 32e9);
+        assertEq(limiter.consumable(exits), 8160e9);
+    }
+
+    function test_ConsolidationRequiresExactApprovalAndCannotReplay() public {
+        bytes memory data = abi.encodePacked(source, bytes32(0), _pubkey(payload));
+        vm.expectRevert(EtherFiNode.NoPQApproval.selector);
+        _move(data);
+        _approve(data);
+        vm.expectRevert(IEtherFiNode.InvalidCaller.selector);
+        node.requestPQConsolidation(data);
+        bytes memory other = abi.encodePacked(bytes32(uint256(1) << 255), bytes16(uint128(42)));
+        vm.prank(staking);
+        manager.linkPubkeyToNode(other, address(node), 3);
+        vm.expectRevert(EtherFiNode.PQPayloadMismatch.selector);
+        _move(abi.encodePacked(source, bytes32(0), other));
+        _move(data);
+        vm.expectRevert(EtherFiNode.PQAlreadySubmitted.selector);
+        _move(data);
+    }
+
+    function test_RejectsInvalidConsolidationFieldsAndTargets() public {
+        bytes memory target = _pubkey(payload);
+        _badMove(abi.encodePacked(source, bytes32(0), source));
+        _badMove(abi.encodePacked(source, bytes32(uint256(1)), target));
+        _badMove(abi.encodePacked(source, bytes32(0), new bytes(47)));
+        _badMove(abi.encodePacked(source, bytes32(0), new bytes(48)));
+        _badMove(abi.encodePacked(new bytes(48), bytes32(0), target));
+        target[47] ^= 0x01;
+        _badMove(abi.encodePacked(source, bytes32(0), target));
+        assertEq(limiter.consumable(moves), 8192e9);
+    }
+
+    function _badMove(bytes memory data) private {
+        vm.expectRevert(EtherFiNode.InvalidPQConsolidation.selector);
+        _move(data);
+    }
+
+    function test_ConsolidatesAcrossNodesButRejectsPodTargets() public {
+        EtherFiNode other = _newNode();
+        bytes memory target = abi.encodePacked(bytes32(uint256(1) << 255), bytes16(uint128(42)));
+        vm.prank(staking);
+        manager.linkPubkeyToNode(target, address(other), 3);
+        bytes memory data = abi.encodePacked(source, bytes32(0), target);
+        _approve(data);
+        address pod = makeAddr("other pod");
+        _setPod(address(other), pod);
+        vm.mockCall(pod, abi.encodeCall(IEigenPod.restakingDisabled, ()), abi.encode(false));
+        _badMove(data);
+        _setPod(address(other), address(0));
+        _move(data);
+        assertEq(_dequeue(), abi.encodePacked(address(node), data, bytes2(0)));
+    }
+
+    function test_ConsolidationRollsBackLimitAndApprovalOnRevert() public {
+        bytes memory data = abi.encodePacked(source, bytes32(0), _pubkey(payload));
+        _approve(data);
+        vm.prank(timelock);
+        limiter.updateConsumers(moves, address(node), false);
+        vm.expectRevert(IEtherFiRateLimiter.InvalidConsumer.selector);
+        _move(data);
+        vm.prank(timelock);
+        limiter.updateConsumers(moves, address(node), true);
+        vm.etch(QUEUE, hex"00");
+        vm.expectRevert(EtherFiNode.PQCodeMismatch.selector);
+        _move(data);
+        assertEq(limiter.consumable(moves), 8192e9);
+        assertFalse(node.pqApproval(manager.calculateValidatorPubkeyHash(source)).submitted);
+    }
+
+    function test_UnlinkedXMSSDoesNotConsumeExitCapacity() public {
+        bytes memory unlinked = abi.encodePacked(bytes8(0), bytes32(uint256(12)), bytes8(uint64(9)));
+        vm.expectRevert();
+        _withdraw(unlinked, 0);
+        assertEq(limiter.consumable(exits), 8192e9);
+    }
+
+    function test_MixedWithdrawalBatchUsesEachKeysOwnCap() public {
+        bytes memory xmss = _linkXMSS();
+        vm.startPrank(timelock);
+        limiter.setCapacity(exits, 10240e9);
+        limiter.setRemaining(exits, 10240e9);
+        vm.stopPrank();
+        address endpoint = node.WITHDRAWAL_REQUEST_PREDEPLOY();
+        vm.mockCall(endpoint, bytes(""), abi.encode(uint256(1)));
+        IEigenPodTypes.WithdrawalRequest[] memory reqs = new IEigenPodTypes.WithdrawalRequest[](2);
+        reqs[0] = IEigenPodTypes.WithdrawalRequest(xmss, 0);
+        reqs[1] = IEigenPodTypes.WithdrawalRequest(source, 0);
+        vm.prank(executor);
+        manager.requestExecutionLayerTriggeredWithdrawal{value: 2}(reqs);
+        assertEq(limiter.consumable(exits), 0);
+    }
+
+    function test_OneApprovalCannotSubmitBothTypes() public {
+        _approve(payload);
+        _register(payload);
+        bytes memory data = abi.encodePacked(_pubkey(payload), bytes32(0), source);
+        vm.expectRevert(EtherFiNode.PQAlreadySubmitted.selector);
+        _move(data);
+        vm.prank(safe);
+        node.revokePQ(key);
+        _approve(data);
+        _move(data);
+        assertEq(limiter.consumable(moves), 0);
+    }
+
+    function test_RuntimeFitsEIP170() public view {
+        assertLe(address(manager).code.length, 24576);
+        assertLe(beacon.implementation().code.length, 24576);
+    }
+}

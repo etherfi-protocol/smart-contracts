@@ -31,6 +31,12 @@ interface IEtherFiNode {
     function withdrawDisabledPodETH() external returns (uint256 balance);
 
 
+    // EIP-8483
+    function approvePQ(bytes32 pubkeyHash, bytes32 payloadHash, uint64 deadline) external;
+    function revokePQ(bytes32 pubkeyHash) external;
+    function registerPQ(bytes calldata payload) external returns (bytes32 payloadHash);
+    function requestPQConsolidation(bytes calldata payload) external returns (bytes32 payloadHash);
+
     // call forwarding
     function forwardEigenPodCall(bytes memory data) external returns (bytes memory);
     function forwardExternalCall(address to, bytes memory data) external returns (bytes memory);
