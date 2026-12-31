@@ -30,20 +30,27 @@ contracts check only that code exists. The timelock delay is the time to repeat 
    dependencies. Upgrade `StakingManager` first, because nodes read `pqQueue` from it on every
    forwarded call. Then upgrade the manager proxy and the node beacon. Verify
    implementation hashes and sample withdrawal addresses for nodes with and without pods.
-3. The operating timelock grants the housekeeping relayer each required selector on its specific
-   source node through `updateAllowedForwardedExternalCalls`. For PQ consolidations alone, also
-   allow that node to consume `CONSOLIDATION_REQUEST_LIMIT_ID`. Each move reserves 8,192 ETH
-   in gwei. Review the shared bucket alongside ordinary requests. Never grant raw queue access.
-   Keep the relayer separate from Safe signers.
-4. Full exits now have their own limit, `FULL_EXIT_REQUEST_LIMIT_ID`. `EXIT_REQUEST_LIMIT_ID`
-   covers partial withdrawals only. Before the manager upgrade, the operating timelock creates the
-   new limit and adds the manager as its consumer. Without both, every full exit reverts.
-5. The new manager reserves 8,192 ETH, the Izar maximum, for every full exit and consolidation.
-   The previous one reserved 2,048 ETH. BLS validators are overcharged until Izar, which keeps one
-   charge for both key types. Capacity divided by 8,192 ETH is the number of requests allowed: 30
-   full exits a day needs 245,760 ETH of capacity refilled over a day. Keeping today's number of
-   consolidations needs four times the present `CONSOLIDATION_REQUEST_LIMIT_ID` capacity and refill
-   rate. Update offchain tools that assume 2,048 ETH per exit or read only the old limit.
+3. [The upgrade script](../script/upgrades/pq-registration/transactions.s.sol) builds three timelock
+   batches from live state, rehearses them on a fork and prints the Safe calldata:
+   - The operating timelock creates `FULL_EXIT_REQUEST_LIMIT_ID` with the manager as its consumer.
+     Execute this before the upgrade. Without it, every full exit reverts.
+   - The upgrade timelock upgrades the three contracts.
+   - The operating timelock lets the housekeeping relayer call `registerPQ` on each node in
+     [nodes.json](../script/upgrades/pq-registration/nodes.json). Execute this after the upgrade.
+     Add the continuing nodes to that file first. For nodes added later, run `allowNodes()`.
+4. `EXIT_REQUEST_LIMIT_ID` now covers partial withdrawals only. The new manager reserves 8,192 ETH,
+   the Izar maximum, for every full exit and consolidation. The previous one reserved 2,048 ETH.
+   BLS validators are overcharged until Izar, which keeps one charge for both key types. The script
+   sets 245,760 ETH of full-exit capacity, refilled over a day. That is 30 full exits a day, the
+   same number as before.
+5. The script does not change `CONSOLIDATION_REQUEST_LIMIT_ID`. At its present capacity the new
+   manager allows a quarter of the previous number of moves. Keeping that number needs four times
+   the capacity and refill rate. Update offchain tools that assume 2,048 ETH per exit or read only
+   the old exit limit.
+6. `requestPQConsolidation` needs its own grants, which the script leaves out. The operating
+   timelock allows the relayer that selector on each source node and lets that node consume
+   `CONSOLIDATION_REQUEST_LIMIT_ID`. Never grant raw queue access. Keep the relayer separate from
+   Safe signers.
 
 ## Before Izar
 
