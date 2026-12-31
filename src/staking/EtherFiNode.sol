@@ -161,7 +161,7 @@ contract EtherFiNode is IEtherFiNode, RolesLibrary {
         emit PQRegistrationRevoked(pubkeyHash, payloadHash);
     }
 
-    /// @notice Submit one approved registration to the queue with this node as the caller.
+    /// @notice Submit one approved registration to the queue and link its XMSS key to this node.
     /// @dev Only callable by the node itself, through the manager's `forwardExternalCall`.
     ///      Queue inclusion does not mean that consensus accepted the registration.
     /// @return payloadHash The submitted hash. An older implementation returns no data.
@@ -187,6 +187,8 @@ contract EtherFiNode is IEtherFiNode, RolesLibrary {
         bytes32 pubkeyHash = _pubkeyHash(payload[:48]);
         payloadHash = _consumePQApproval(pubkeyHash, payload);
         _pqStorage().registered[pubkeyHash] = true;
+        // Izar identifies the validator only by this key, so later withdrawals need it linked.
+        etherFiNodesManager.stakingManager().linkXMSSKey(payload[48:88]);
         _submitPQ(payload);
         // forge-lint: disable-next-line(reentrancy-events)
         emit PQRegistrationSubmitted(pubkeyHash, payloadHash);

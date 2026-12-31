@@ -114,18 +114,9 @@ contract EtherFiNodePQForkTest is EtherFiNodePQInteropTest {
     function test_forkPartialWithdrawalWithXMSSAlias() public {
         _approve(payload);
         _register(payload);
-        bytes memory record = _dequeue();
-        bytes memory xmss = new bytes(48);
-        // The execution record starts with the node address, then the BLS public key.
-        for (uint256 i; i < 40; ++i) {
-            xmss[8 + i] = record[68 + i];
-        }
-        uint256[] memory ids = new uint256[](1);
-        ids[0] = type(uint64).max - 1;
-        bytes[] memory keys = new bytes[](1);
-        keys[0] = xmss;
-        vm.prank(safe);
-        manager.linkLegacyValidatorIds(ids, keys);
+        _dequeue();
+        bytes memory xmss = _xmssKey(payload);
+        assertEq(_nodeOf(xmss), address(node));
 
         RoleRegistry registry = RoleRegistry(address(manager.roleRegistry()));
         address executor = registry.roleHolders(registry.EXECUTOR_OPERATIONS_ROLE())[0];

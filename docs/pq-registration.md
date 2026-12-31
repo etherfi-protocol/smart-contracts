@@ -69,6 +69,10 @@ contracts check only that code exists. The timelock delay is the time to repeat 
   expiry. Verify stored approval. The relayer simulates and submits
   `manager.forwardExternalCall([node], [encodedNodeCall], node)` with zero ETH. Expect the
   payload hash back. An older fallback can return success with empty data.
+- `registerPQ` also links the submitted XMSS key to the node, in the same transaction, through
+  `StakingManager.linkXMSSKey`. Izar identifies validators only by that key, so this link is what
+  lets the manager find the node for later withdrawals. It reads no legacy validator ID. The call
+  reverts if the key is linked to another node. Submitting the same key again keeps its link.
 - Verify the node event and queue record, then reconcile the latest finalized consensus record
   before the cutoff. Both request types share one approval. `revokePQ` permits replacement
   but cannot cancel a queued request. Remove selector and limiter grants after reconciliation.
@@ -99,14 +103,17 @@ the final call to the queue. Retiring a pod does not change the withdrawal addre
 
 ## After Izar
 
-1. Ops verifies the final 40-byte XMSS public key against the validator index and withdrawal
-   address. The Safe links `bytes8(0) || XMSS` to the original bid ID through
-   `linkLegacyValidatorIds`. Check the ID resolves to the expected node first. An incorrect
-   link cannot be overwritten. Stop on a missing or conflicting mapping. Batch once per
-   surviving validator key, including pod-backed survivors. Skip keys already mapped to the
-   correct node. Duplicate keys revert the entire batch. Reuse the mapping for later partial
-   withdrawals and full exits. Consolidated sources need no new key link. Housekeeping may
-   prepare and reconcile the batch. Only the operating Safe authorizes the links.
+1. Keys submitted through `registerPQ` are already linked. Ops compares each validator's finalized
+   XMSS key and withdrawal address with its link before using the key. They can differ in two cases.
+   Consensus ignores a registration if the validator is exiting, its withdrawal address is not the
+   node, or another validator already registered the key. A later registration replaces an earlier
+   one, and the replaced key stays linked to the node. Never withdraw from or consolidate into a
+   linked key that is not the validator's finalized key.
+
+   Fallback: the Safe can link `bytes8(0) || XMSS` to the original bid ID through
+   `linkLegacyValidatorIds`. A validator that registered through an EigenPod needs it, because it
+   never calls `registerPQ`. Check that the ID resolves to the expected node first. A link cannot
+   be overwritten, and one duplicate key reverts the whole batch.
 2. The executor calls `requestExecutionLayerTriggeredWithdrawal` with that 48-byte key and
    the exact fee. A positive amount consumes the requested gwei from
    `EXIT_REQUEST_LIMIT_ID`. Zero requests a full exit and reserves 8,192 ETH from
