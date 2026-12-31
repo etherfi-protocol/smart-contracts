@@ -4,6 +4,8 @@ pragma solidity ^0.8.27;
 import {PQInteropSetup} from "@tests/EtherFiNodePQInterop.t.sol";
 import {EtherFiNode} from "@etherfi/staking/EtherFiNode.sol";
 import {IEtherFiNode} from "@etherfi/staking/interfaces/IEtherFiNode.sol";
+import {IEtherFiNodesManager} from "@etherfi/staking/interfaces/IEtherFiNodesManager.sol";
+import {IStakingManager} from "@etherfi/staking/interfaces/IStakingManager.sol";
 import {
     IEtherFiRateLimiter
 } from "@etherfi/governance/rate-limiting/interfaces/IEtherFiRateLimiter.sol";
@@ -56,19 +58,78 @@ contract EtherFiNodePQMigrationTest is PQInteropSetup {
         assertEq(limiter.consumable(moves), 0);
     }
 
+    /// @dev Links the key the way production does: by registering it.
     function _linkXMSS() internal returns (bytes memory xmss) {
-        bytes memory data = payload;
-        xmss = new bytes(48);
-        for (uint256 i; i < 40; ++i) {
-            xmss[i + 8] = data[i + 48];
-        }
-        uint256[] memory ids = new uint256[](1);
-        ids[0] = 1;
-        bytes[] memory keys = new bytes[](1);
-        keys[0] = xmss;
+        _approve(payload);
+        _register(payload);
+        _dequeue();
+        xmss = _xmssKey(payload);
+        assertEq(_nodeOf(xmss), address(node));
+    }
+
+    function test_RegistrationLinksTheXMSSKeyWithoutALegacyID() public {
+        bytes memory xmss = _xmssKey(payload);
+        bytes32 xmssHash = manager.calculateValidatorPubkeyHash(xmss);
+        assertEq(_nodeOf(xmss), address(0));
+
+        _approve(payload);
+        vm.expectEmit(true, true, true, true, address(manager));
+        emit IEtherFiNodesManager.PubkeyLinked(xmssHash, address(node), uint256(xmssHash), xmss);
+        _register(payload);
+
+        assertEq(_nodeOf(xmss), address(node));
+        assertEq(manager.etherfiNodeAddress(uint256(xmssHash)), address(node));
+        assertEq(_nodeOf(_pubkey(payload)), address(node));
+    }
+
+    function test_ReregisteringTheSameKeyKeepsItsLink() public {
+        bytes memory xmss = _linkXMSS();
+        bytes memory next = payload;
+        next[127] ^= 0x01; // a different VRF root under the same XMSS key
         vm.prank(safe);
-        manager.linkLegacyValidatorIds(ids, keys);
-        assertEq(address(manager.etherFiNodeFromPubkeyHash(key)), address(node));
+        node.revokePQ(key);
+        _approve(next);
+        _register(next);
+        assertEq(_nodeOf(xmss), address(node));
+        assertGt(_dequeue().length, 0);
+    }
+
+    function test_CannotRegisterAnXMSSKeyLinkedToAnotherNode() public {
+        EtherFiNode other = _newNode();
+        bytes memory xmss = _xmssKey(payload);
+        vm.prank(staking);
+        manager.linkPubkeyToNode(xmss, address(other), 3);
+        _approve(payload);
+        vm.expectRevert(IEtherFiNodesManager.AlreadyLinked.selector);
+        _register(payload);
+        assertFalse(node.pqApproval(key).submitted);
+        assertEq(_nodeOf(xmss), address(other));
+        assertEq(_dequeue().length, 0);
+    }
+
+    function test_RejectedProofLeavesNoLink() public {
+        bytes memory invalid = payload;
+        invalid[invalid.length - 1] ^= 0x01;
+        _approve(invalid);
+        vm.expectRevert();
+        _register(invalid);
+        assertEq(_nodeOf(_xmssKey(invalid)), address(0));
+    }
+
+    function test_OnlyNodesCanLinkAnXMSSKey() public {
+        IStakingManager stakingManager = IStakingManager(staking);
+        address[4] memory callers = [safe, timelock, relayer, address(manager)];
+        for (uint256 i; i < callers.length; ++i) {
+            vm.prank(callers[i]);
+            vm.expectRevert(IStakingManager.InvalidCaller.selector);
+            stakingManager.linkXMSSKey(new bytes(40));
+        }
+        vm.startPrank(address(node));
+        vm.expectRevert(IStakingManager.InvalidPubKeyLength.selector);
+        stakingManager.linkXMSSKey(new bytes(39));
+        vm.expectRevert(IStakingManager.InvalidPubKeyLength.selector);
+        stakingManager.linkXMSSKey(new bytes(48));
+        vm.stopPrank();
     }
 
     function _withdraw(bytes memory pubkey, uint64 amount) private {
@@ -134,7 +195,7 @@ contract EtherFiNodePQMigrationTest is PQInteropSetup {
 
     function test_ConsolidationRequiresExactApprovalAndCannotReplay() public {
         bytes memory data = abi.encodePacked(source, bytes32(0), _pubkey(payload));
-        vm.expectRevert(EtherFiNode.NoPQApproval.selector);
+        vm.expectRevert(IEtherFiNode.NoPQApproval.selector);
         _move(data);
         _approve(data);
         vm.expectRevert(IEtherFiNode.InvalidCaller.selector);
@@ -142,10 +203,10 @@ contract EtherFiNodePQMigrationTest is PQInteropSetup {
         bytes memory other = abi.encodePacked(bytes32(uint256(1) << 255), bytes16(uint128(42)));
         vm.prank(staking);
         manager.linkPubkeyToNode(other, address(node), 3);
-        vm.expectRevert(EtherFiNode.PQPayloadMismatch.selector);
+        vm.expectRevert(IEtherFiNode.PQPayloadMismatch.selector);
         _move(abi.encodePacked(source, bytes32(0), other));
         _move(data);
-        vm.expectRevert(EtherFiNode.PQAlreadySubmitted.selector);
+        vm.expectRevert(IEtherFiNode.PQAlreadySubmitted.selector);
         _move(data);
     }
 
@@ -162,7 +223,7 @@ contract EtherFiNodePQMigrationTest is PQInteropSetup {
     }
 
     function _badMove(bytes memory data) private {
-        vm.expectRevert(EtherFiNode.InvalidPQConsolidation.selector);
+        vm.expectRevert(IEtherFiNode.InvalidPQConsolidation.selector);
         _move(data);
     }
 
@@ -249,7 +310,7 @@ contract EtherFiNodePQMigrationTest is PQInteropSetup {
         bytes memory data = abi.encodePacked(_pubkey(payload), bytes32(0), source);
         _approve(data);
         _move(data);
-        vm.expectRevert(EtherFiNode.PQAlreadySubmitted.selector);
+        vm.expectRevert(IEtherFiNode.PQAlreadySubmitted.selector);
         _register(payload);
         vm.prank(safe);
         node.revokePQ(key);
@@ -271,7 +332,7 @@ contract EtherFiNodePQMigrationTest is PQInteropSetup {
         vm.prank(safe);
         node.revokePQ(key);
         _approve(data);
-        vm.expectRevert(EtherFiNode.PQSourceRegistered.selector);
+        vm.expectRevert(IEtherFiNode.PQSourceRegistered.selector);
         _move(data);
         assertEq(limiter.consumable(moves), 8192e9);
         assertEq(_dequeue().length, 0);
@@ -313,7 +374,7 @@ contract EtherFiNodePQMigrationTest is PQInteropSetup {
 
         _approve(payload);
         _register(payload);
-        vm.expectRevert(EtherFiNode.PQSourceRegistered.selector);
+        vm.expectRevert(IEtherFiNode.PQSourceRegistered.selector);
         _consolidate(registered, source);
         // It can still receive stake and switch to compounding.
         _consolidate(source, registered);

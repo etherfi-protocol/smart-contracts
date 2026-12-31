@@ -23,12 +23,6 @@ contract EtherFiNode is IEtherFiNode, RolesLibrary {
     //---------------------------------------------------------------------------
     LegacyNodeState legacyState; // all legacy state in this contract has been deprecated
 
-    struct PQApproval {
-        bytes32 payloadHash;
-        uint64 deadline;
-        bool submitted;
-    }
-
     /// @dev Namespaced so it cannot collide with the slots used by legacy node versions.
     struct PQStorage {
         mapping(bytes32 pubkeyHash => PQApproval) approvals;
@@ -40,30 +34,6 @@ contract EtherFiNode is IEtherFiNode, RolesLibrary {
     uint256 private constant PQ_REQUEST_LENGTH = 2394;
     uint16 private constant MIN_SWEEP_THRESHOLD_ETH = 32;
     uint16 private constant MAX_SWEEP_THRESHOLD_ETH = 8192;
-
-    error InvalidPQConsolidation();
-    error PQSourceRegistered();
-    error InvalidPQApproval();
-    error PQApprovalExists();
-    error NoPQApproval();
-    error PQApprovalExpired();
-    error PQAlreadySubmitted();
-    error PQPayloadMismatch();
-    error InvalidPQRegistration();
-    error InvalidPQThreshold();
-    error EmptyPQVRFRoot();
-    error PQValidatorNotLinked();
-    error PQNodeHasPod();
-    error UnexpectedPQQueueResponse();
-
-    event PQConsolidationSubmitted(
-        bytes32 indexed sourceHash, bytes32 indexed targetHash, bytes32 indexed payloadHash
-    );
-    event PQRegistrationApproved(
-        bytes32 indexed pubkeyHash, bytes32 indexed payloadHash, uint64 deadline
-    );
-    event PQRegistrationRevoked(bytes32 indexed pubkeyHash, bytes32 indexed payloadHash);
-    event PQRegistrationSubmitted(bytes32 indexed pubkeyHash, bytes32 indexed payloadHash);
 
     //--------------------------------------------------------------------------------------
     //-----------------------------  IMMUTABLES  --------------------------------------------
@@ -161,7 +131,7 @@ contract EtherFiNode is IEtherFiNode, RolesLibrary {
         emit PQRegistrationRevoked(pubkeyHash, payloadHash);
     }
 
-    /// @notice Submit one approved registration to the queue with this node as the caller.
+    /// @notice Submit one approved registration to the queue and link its XMSS key to this node.
     /// @dev Only callable by the node itself, through the manager's `forwardExternalCall`.
     ///      Queue inclusion does not mean that consensus accepted the registration.
     /// @return payloadHash The submitted hash. An older implementation returns no data.
@@ -187,6 +157,8 @@ contract EtherFiNode is IEtherFiNode, RolesLibrary {
         bytes32 pubkeyHash = _pubkeyHash(payload[:48]);
         payloadHash = _consumePQApproval(pubkeyHash, payload);
         _pqStorage().registered[pubkeyHash] = true;
+        // Izar identifies the validator only by this key, so later withdrawals need it linked.
+        etherFiNodesManager.stakingManager().linkXMSSKey(payload[48:88]);
         _submitPQ(payload);
         // forge-lint: disable-next-line(reentrancy-events)
         emit PQRegistrationSubmitted(pubkeyHash, payloadHash);

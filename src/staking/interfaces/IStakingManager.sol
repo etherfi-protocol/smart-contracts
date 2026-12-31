@@ -51,6 +51,7 @@ interface IStakingManager {
     function upgradeEtherFiNode(address _newImplementation) external;
     function pqQueue() external view returns (address);
     function setPQQueue(address queue) external;
+    function linkXMSSKey(bytes calldata xmssKey) external;
     function getEtherFiNodeBeacon() external view returns (address);
     function deployedEtherFiNodes(address etherFiNode) external view returns (bool);
 

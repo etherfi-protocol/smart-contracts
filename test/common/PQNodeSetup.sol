@@ -10,7 +10,6 @@ import {RoleRegistry} from "@etherfi/governance/RoleRegistry.sol";
 import {EtherFiNode} from "@etherfi/staking/EtherFiNode.sol";
 import {EtherFiNodesManager} from "@etherfi/staking/EtherFiNodesManager.sol";
 import {StakingManager} from "@etherfi/staking/StakingManager.sol";
-import {IStakingManager} from "@etherfi/staking/interfaces/IStakingManager.sol";
 import {IEigenPodManager} from "@etherfi/interfaces/eigenlayer-interfaces/IEigenPodManager.sol";
 
 /// @dev Beacon-proxied nodes behind the manager and shared rate limiter.
@@ -65,11 +64,10 @@ abstract contract PQNodeSetup is Test {
 
     function _newNode() internal returns (EtherFiNode created) {
         created = EtherFiNode(payable(address(new BeaconProxy(address(beacon), ""))));
-        vm.mockCall(
-            staking,
-            abi.encodeCall(IStakingManager.deployedEtherFiNodes, (address(created))),
-            abi.encode(true)
-        );
+        address[] memory nodes = new address[](1);
+        nodes[0] = address(created);
+        vm.prank(safe);
+        StakingManager(payable(staking)).backfillExistingEtherFiNodes(nodes);
         _setPod(address(created), address(0));
     }
 
@@ -84,6 +82,20 @@ abstract contract PQNodeSetup is Test {
         for (uint256 i; i < key.length; ++i) {
             key[i] = payload[i];
         }
+    }
+
+    /// @dev The 48-byte form Izar requests use: eight zero bytes, then the XMSS public key.
+    function _xmssKey(bytes memory payload) internal pure returns (bytes memory key) {
+        key = new bytes(48);
+        for (uint256 i; i < 40; ++i) {
+            key[i + 8] = payload[i + 48];
+        }
+    }
+
+    function _nodeOf(bytes memory pubkey) internal view returns (address) {
+        return address(
+            manager.etherFiNodeFromPubkeyHash(manager.calculateValidatorPubkeyHash(pubkey))
+        );
     }
 
     function _link(bytes memory payload) internal returns (bytes32) {

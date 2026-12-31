@@ -30,20 +30,27 @@ contracts check only that code exists. The timelock delay is the time to repeat 
    dependencies. Upgrade `StakingManager` first, because nodes read `pqQueue` from it on every
    forwarded call. Then upgrade the manager proxy and the node beacon. Verify
    implementation hashes and sample withdrawal addresses for nodes with and without pods.
-3. The operating timelock grants the housekeeping relayer each required selector on its specific
-   source node through `updateAllowedForwardedExternalCalls`. For PQ consolidations alone, also
-   allow that node to consume `CONSOLIDATION_REQUEST_LIMIT_ID`. Each move reserves 8,192 ETH
-   in gwei. Review the shared bucket alongside ordinary requests. Never grant raw queue access.
-   Keep the relayer separate from Safe signers.
-4. Full exits now have their own limit, `FULL_EXIT_REQUEST_LIMIT_ID`. `EXIT_REQUEST_LIMIT_ID`
-   covers partial withdrawals only. Before the manager upgrade, the operating timelock creates the
-   new limit and adds the manager as its consumer. Without both, every full exit reverts.
-5. The new manager reserves 8,192 ETH, the Izar maximum, for every full exit and consolidation.
-   The previous one reserved 2,048 ETH. BLS validators are overcharged until Izar, which keeps one
-   charge for both key types. Capacity divided by 8,192 ETH is the number of requests allowed: 30
-   full exits a day needs 245,760 ETH of capacity refilled over a day. Keeping today's number of
-   consolidations needs four times the present `CONSOLIDATION_REQUEST_LIMIT_ID` capacity and refill
-   rate. Update offchain tools that assume 2,048 ETH per exit or read only the old limit.
+3. [The upgrade script](../script/upgrades/pq-registration/transactions.s.sol) builds three timelock
+   batches from live state, rehearses them on a fork and prints the Safe calldata:
+   - The operating timelock creates `FULL_EXIT_REQUEST_LIMIT_ID` with the manager as its consumer.
+     Execute this before the upgrade. Without it, every full exit reverts.
+   - The upgrade timelock upgrades the three contracts.
+   - The operating timelock lets the housekeeping relayer call `registerPQ` on each node in
+     [nodes.json](../script/upgrades/pq-registration/nodes.json). Execute this after the upgrade.
+     Add the continuing nodes to that file first. For nodes added later, run `allowNodes()`.
+4. `EXIT_REQUEST_LIMIT_ID` now covers partial withdrawals only. The new manager reserves 8,192 ETH,
+   the Izar maximum, for every full exit and consolidation. The previous one reserved 2,048 ETH.
+   BLS validators are overcharged until Izar, which keeps one charge for both key types. The script
+   sets 245,760 ETH of full-exit capacity, refilled over a day. That is 30 full exits a day, the
+   same number as before.
+5. The script does not change `CONSOLIDATION_REQUEST_LIMIT_ID`. At its present capacity the new
+   manager allows a quarter of the previous number of moves. Keeping that number needs four times
+   the capacity and refill rate. Update offchain tools that assume 2,048 ETH per exit or read only
+   the old exit limit.
+6. `requestPQConsolidation` needs its own grants, which the script leaves out. The operating
+   timelock allows the relayer that selector on each source node and lets that node consume
+   `CONSOLIDATION_REQUEST_LIMIT_ID`. Never grant raw queue access. Keep the relayer separate from
+   Safe signers.
 
 ## Before Izar
 
@@ -69,6 +76,10 @@ contracts check only that code exists. The timelock delay is the time to repeat 
   expiry. Verify stored approval. The relayer simulates and submits
   `manager.forwardExternalCall([node], [encodedNodeCall], node)` with zero ETH. Expect the
   payload hash back. An older fallback can return success with empty data.
+- `registerPQ` also links the submitted XMSS key to the node, in the same transaction, through
+  `StakingManager.linkXMSSKey`. Izar identifies validators only by that key, so this link is what
+  lets the manager find the node for later withdrawals. It reads no legacy validator ID. The call
+  reverts if the key is linked to another node. Submitting the same key again keeps its link.
 - Verify the node event and queue record, then reconcile the latest finalized consensus record
   before the cutoff. Both request types share one approval. `revokePQ` permits replacement
   but cannot cancel a queued request. Remove selector and limiter grants after reconciliation.
@@ -99,14 +110,17 @@ the final call to the queue. Retiring a pod does not change the withdrawal addre
 
 ## After Izar
 
-1. Ops verifies the final 40-byte XMSS public key against the validator index and withdrawal
-   address. The Safe links `bytes8(0) || XMSS` to the original bid ID through
-   `linkLegacyValidatorIds`. Check the ID resolves to the expected node first. An incorrect
-   link cannot be overwritten. Stop on a missing or conflicting mapping. Batch once per
-   surviving validator key, including pod-backed survivors. Skip keys already mapped to the
-   correct node. Duplicate keys revert the entire batch. Reuse the mapping for later partial
-   withdrawals and full exits. Consolidated sources need no new key link. Housekeeping may
-   prepare and reconcile the batch. Only the operating Safe authorizes the links.
+1. Keys submitted through `registerPQ` are already linked. Ops compares each validator's finalized
+   XMSS key and withdrawal address with its link before using the key. They can differ in two cases.
+   Consensus ignores a registration if the validator is exiting, its withdrawal address is not the
+   node, or another validator already registered the key. A later registration replaces an earlier
+   one, and the replaced key stays linked to the node. Never withdraw from or consolidate into a
+   linked key that is not the validator's finalized key.
+
+   Fallback: the Safe can link `bytes8(0) || XMSS` to the original bid ID through
+   `linkLegacyValidatorIds`. A validator that registered through an EigenPod needs it, because it
+   never calls `registerPQ`. Check that the ID resolves to the expected node first. A link cannot
+   be overwritten, and one duplicate key reverts the whole batch.
 2. The executor calls `requestExecutionLayerTriggeredWithdrawal` with that 48-byte key and
    the exact fee. A positive amount consumes the requested gwei from
    `EXIT_REQUEST_LIMIT_ID`. Zero requests a full exit and reserves 8,192 ETH from

@@ -384,6 +384,8 @@ contract EtherFiNodesManager is
      * @notice Link each signing key to its node using the original ether.fi validator ID.
      * @param validatorIds Original bid IDs, not beacon indices.
      * @param pubkeys Legacy BLS keys or eight zero bytes followed by the finalized XMSS key.
+     * @dev Fallback for XMSS keys: `registerPQ` already links the key it submits. Use this for
+     *      validators that registered through an EigenPod.
      * @dev Verify the final key and withdrawal address before linking. Links cannot be reassigned.
      *      Skip existing links off chain. A duplicate reverts the entire batch.
      * @dev Multisig, not executor: this writes the map requestConsolidation trusts to decide a target
