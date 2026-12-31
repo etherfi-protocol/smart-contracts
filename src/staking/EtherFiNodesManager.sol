@@ -45,12 +45,13 @@ contract EtherFiNodesManager is
     address public constant BEACON_ETH_STRATEGY_ADDRESS = address(0xbeaC0eeEeeeeEEeEeEEEEeeEEeEeeeEeeEEBEaC0);
     // rate limiting constants
     bytes32 public constant UNRESTAKING_LIMIT_ID = keccak256("UNRESTAKING_LIMIT_ID");
-    bytes32 public constant EXIT_REQUEST_LIMIT_ID = keccak256("EXIT_REQUEST_LIMIT_ID");
+    bytes32 public constant EXIT_REQUEST_LIMIT_ID = keccak256("EXIT_REQUEST_LIMIT_ID"); // partial withdrawals
+    bytes32 public constant FULL_EXIT_REQUEST_LIMIT_ID = keccak256("FULL_EXIT_REQUEST_LIMIT_ID");
     bytes32 public constant CONSOLIDATION_REQUEST_LIMIT_ID = keccak256("CONSOLIDATION_REQUEST_LIMIT_ID");
-    // BLS validators use the pre-Izar maximum. XMSS full exits and consolidations reserve the Izar
-    // maximum.
-    uint256 private constant XMSS_FULL_EXIT_GWEI = 8_192_000_000_000;
-    uint256 public constant FULL_EXIT_GWEI = 2_048_000_000_000;
+    // Every full exit and consolidation reserves the Izar maximum balance, whatever the key type.
+    // BLS validators hold at most 2,048 ETH, so they are overcharged until Izar. Size both limits
+    // for this instead of adding a per-key charge: capacity / FULL_EXIT_GWEI is the request count.
+    uint256 public constant FULL_EXIT_GWEI = 8_192_000_000_000;
     uint256 public constant VALIDATOR_PUBKEY_LENGTH = 48;
 
     //--------------------------------------------------------------------------------------
@@ -242,8 +243,9 @@ contract EtherFiNodesManager is
         if (requests.length == 0) revert EmptyWithdrawalsRequest();
 
         // rate limit the amount of the that can be withdrawn from beacon chain
-        uint256 totalExitGwei = _getTotalEthRequested(requests);
-        rateLimiter.consume(EXIT_REQUEST_LIMIT_ID, SafeCast.toUint64(totalExitGwei));
+        (uint256 partialGwei, uint256 fullExitGwei) = _getTotalEthRequested(requests);
+        if (partialGwei != 0) rateLimiter.consume(EXIT_REQUEST_LIMIT_ID, SafeCast.toUint64(partialGwei));
+        if (fullExitGwei != 0) rateLimiter.consume(FULL_EXIT_REQUEST_LIMIT_ID, SafeCast.toUint64(fullExitGwei));
 
         bytes32 pubKeyHash = calculateValidatorPubkeyHash(requests[0].pubkey);
         IEtherFiNode node = etherFiNodeFromPubkeyHash[pubKeyHash];
@@ -298,7 +300,7 @@ contract EtherFiNodesManager is
     function requestConsolidation(IEigenPod.ConsolidationRequest[] calldata requests) external payable nonReentrant onlyExecutorOperations whenNotPaused {
         if (requests.length == 0) revert EmptyConsolidationRequest();
 
-        // rate limit consolidation requests - each request could move the source key type's maximum
+        // rate limit consolidation requests - each request could move the maximum balance
         uint256 totalConsolidationGwei = _getTotalConsolidationGwei(requests);
         rateLimiter.consume(CONSOLIDATION_REQUEST_LIMIT_ID, SafeCast.toUint64(totalConsolidationGwei));
 
@@ -502,15 +504,15 @@ contract EtherFiNodesManager is
     /**
      * @notice Calculates the total Gwei requested for withdrawal requests
      * @param requests The withdrawal requests to process
-     * @return totalGwei The total Gwei to rate limit
+     * @return partialGwei The Gwei requested by partial withdrawals
+     * @return fullExitGwei FULL_EXIT_GWEI for each full exit
      */
-    function _getTotalEthRequested (IEigenPod.WithdrawalRequest[] calldata requests) internal pure returns (uint256) {
-        uint256 totalGwei = 0;
+    function _getTotalEthRequested (IEigenPod.WithdrawalRequest[] calldata requests) internal pure returns (uint256 partialGwei, uint256 fullExitGwei) {
         for (uint256 i = 0; i < requests.length; ++i) {
             uint64 amount = requests[i].amountGwei;
-            totalGwei += amount != 0 ? amount : _maxBalanceGwei(requests[i].pubkey);
+            if (amount == 0) fullExitGwei += FULL_EXIT_GWEI;
+            else partialGwei += amount;
         }
-        return totalGwei;
     }
 
     /// @dev A source on a disabled pod must be linked to `node` or present in the pod's own set.
@@ -519,12 +521,6 @@ contract EtherFiNodesManager is
         bool linkedHere = address(etherFiNodeFromPubkeyHash[srcHash]) == address(node);
         bool inPodSet = IEigenPod(pod).validatorStatus(srcHash) != IEigenPodTypes.VALIDATOR_STATUS.INACTIVE;
         if (!linkedHere && !inPodSet) revert MixedNodeRequest();
-    }
-
-    /// @dev Izar uses the first eight bytes as the key type: zero for XMSS, nonzero for BLS.
-    function _maxBalanceGwei(bytes calldata pubkey) internal pure returns (uint256) {
-        // forge-lint: disable-next-line(unsafe-typecast)
-        return bytes8(pubkey) == 0 ? XMSS_FULL_EXIT_GWEI : FULL_EXIT_GWEI;
     }
 
     /**
@@ -539,7 +535,7 @@ contract EtherFiNodesManager is
             // Only count true consolidations where source validator balance is moved
             // Credential switches (src == target) don't move ETH
             if (calculateValidatorPubkeyHash(requests[i].srcPubkey) != calculateValidatorPubkeyHash(requests[i].targetPubkey)) {
-                totalGwei += _maxBalanceGwei(requests[i].srcPubkey);
+                totalGwei += FULL_EXIT_GWEI;
             }
             unchecked { ++i; }
         }

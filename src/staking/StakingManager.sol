@@ -33,6 +33,7 @@ contract StakingManager is
     LegacyStakingManagerState legacyState; // all legacy state in this contract has been deprecated
     mapping(address => bool) public deployedEtherFiNodes;
     mapping(bytes32 => ValidatorCreationStatus) public validatorCreationStatus;
+    address public pqQueue; // EIP-8483 registration queue, zero until `setPQQueue`
 
     //---------------------------------------------------------------------------
     //-----------------------------  IMMUTABLES  ---------------------------------
@@ -262,6 +263,18 @@ contract StakingManager is
             deployedEtherFiNodes[node] = true;
             emit EtherFiNodeDeployed(node);
         }
+    }
+
+    /**
+     * @notice Sets the EIP-8483 registration queue once Ethereum has deployed it
+     * @param queue The address of the queue
+     * @dev Nodes call this address with approved payloads, so choosing it carries the same
+     *      authority as granting a forwarded call and needs the same timelock. It is final.
+     */
+    function setPQQueue(address queue) external onlyOperatingTimelock {
+        if (pqQueue != address(0) || queue.code.length == 0) revert InvalidPQQueue();
+        pqQueue = queue;
+        emit PQQueueSet(queue);
     }
 
     //---------------------------------------------------------------------------

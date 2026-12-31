@@ -5,29 +5,45 @@ queue for validators that withdraw to the node itself. EigenPod credentials requ
 submit the request. The two direct queue methods reject pod-backed sources, including retired pods.
 The existing EIP-7251 route remains separate.
 
-## Audit and deployment
+## Setting the queue address
 
-Start review against the pinned fixture. The queue and verifier addresses and code hashes
-are compile-time constants. No role can change them on a live implementation. Before scheduling
-the upgrade, compare both deployed runtimes against the approved hashes and verify the queue
-references that verifier. If either differs, refresh the fixture and constants, review the diff,
-repeat the rehearsal and use the new implementation in the proposal.
+`StakingManager.pqQueue` starts at zero and nodes read it through the manager. Until it is set,
+submissions revert with `TargetIsNotContract`, so the upgrade can ship before Ethereum deploys the
+queue. The operating timelock sets it with `setPQQueue`. The address must have code and can be set
+only once, so a wrong value needs a `StakingManager` upgrade. The operating Safe cannot set it: the
+Safe already approves payloads, and choosing the target too would let it make a node call any
+contract without the timelock.
+
+EIP-8483 changed the address during December 2026. Wait for the final deployment, then compare the
+queue and verifier runtimes with the released EIP and confirm the queue calls that verifier. The
+contracts check only that code exists. The timelock delay is the time to repeat that comparison.
 
 ## Before scheduling
 
-1. Contracts verifies the final queue and verifier addresses, runtime hashes and the verifier
-   called by the queue. The constants match the [draft execution fixture](../test/common/eip8483.json).
-   A mismatch requires a new build and review. Confirm the withdrawal format against the
+1. Contracts compares the [draft execution fixture](../test/common/eip8483.json) with the released
+   queue and verifier. A mismatch requires a new fixture and test run. Confirm the withdrawal
+   format against the
    [Izar draft](https://github.com/ethereum/consensus-specs/blob/c837e9f46f9911ef181c2b133d87e25b91b1b2f7/specs/izar/beacon-chain.md#L4086-L4149).
 2. Governance checks live timelock delays, roles, limiter capacity and implementation addresses.
-   Simulate both upgrades from the authorized senders on a current fork. Preserve constructor
-   dependencies. Upgrade the manager proxy and the node beacon via StakingManager. Verify
+   Simulate the upgrades from the authorized senders on a current fork. Build the node with
+   the same role registry and rate limiter as the manager, and preserve the other constructor
+   dependencies. Upgrade `StakingManager` first, because nodes read `pqQueue` from it on every
+   forwarded call. Then upgrade the manager proxy and the node beacon. Verify
    implementation hashes and sample withdrawal addresses for nodes with and without pods.
 3. The operating timelock grants the housekeeping relayer each required selector on its specific
    source node through `updateAllowedForwardedExternalCalls`. For PQ consolidations alone, also
    allow that node to consume `CONSOLIDATION_REQUEST_LIMIT_ID`. Each move reserves 8,192 ETH
    in gwei. Review the shared bucket alongside ordinary requests. Never grant raw queue access.
    Keep the relayer separate from Safe signers.
+4. Full exits now have their own limit, `FULL_EXIT_REQUEST_LIMIT_ID`. `EXIT_REQUEST_LIMIT_ID`
+   covers partial withdrawals only. Before the manager upgrade, the operating timelock creates the
+   new limit and adds the manager as its consumer. Without both, every full exit reverts.
+5. The new manager reserves 8,192 ETH, the Izar maximum, for every full exit and consolidation.
+   The previous one reserved 2,048 ETH. BLS validators are overcharged until Izar, which keeps one
+   charge for both key types. Capacity divided by 8,192 ETH is the number of requests allowed: 30
+   full exits a day needs 245,760 ETH of capacity refilled over a day. Keeping today's number of
+   consolidations needs four times the present `CONSOLIDATION_REQUEST_LIMIT_ID` capacity and refill
+   rate. Update offchain tools that assume 2,048 ETH per exit or read only the old limit.
 
 ## Before Izar
 
@@ -92,11 +108,12 @@ the final call to the queue. Retiring a pod does not change the withdrawal addre
    withdrawals and full exits. Consolidated sources need no new key link. Housekeeping may
    prepare and reconcile the batch. Only the operating Safe authorizes the links.
 2. The executor calls `requestExecutionLayerTriggeredWithdrawal` with that 48-byte key and
-   the exact fee. A positive amount consumes the requested gwei. Zero requests a full exit
-   and reserves 8,192 ETH for XMSS or 2,048 ETH for BLS. Check available capacity first.
+   the exact fee. A positive amount consumes the requested gwei from
+   `EXIT_REQUEST_LIMIT_ID`. Zero requests a full exit and reserves 8,192 ETH from
+   `FULL_EXIT_REQUEST_LIMIT_ID` for either key type. Check available capacity first.
    The manager retains historical links and cannot detect a stale key or fork phase.
-3. `requestConsolidation` accepts the same key format. Each move reserves 8,192 ETH for an XMSS
-   source or 2,048 ETH for BLS from `CONSOLIDATION_REQUEST_LIMIT_ID`.
+3. `requestConsolidation` accepts the same key format. Each move reserves 8,192 ETH from
+   `CONSOLIDATION_REQUEST_LIMIT_ID` for either key type.
 4. Verify consensus acceptance and reconcile the payout separately. Test the live EigenPod
    implementation before using that route. Automatic excess sweeps need no request.
 

@@ -34,6 +34,8 @@ interface IStakingManager {
 
     // EtherFiNode Beacon Proxy
     function upgradeEtherFiNode(address _newImplementation) external;
+    function pqQueue() external view returns (address);
+    function setPQQueue(address queue) external;
     function getEtherFiNodeBeacon() external view returns (address);
     function deployedEtherFiNodes(address etherFiNode) external view returns (bool);
 
@@ -83,6 +85,7 @@ interface IStakingManager {
     event validatorConfirmed(bytes32 indexed pubkeyHash, address indexed bnftRecipient, address indexed tnftRecipient, bytes pubkey);
     event linkLegacyValidatorId(bytes32 indexed pubkeyHash, uint256 indexed legacyId);
     event EtherFiNodeDeployed(address indexed etheFiNode);
+    event PQQueueSet(address indexed queue);
 
     // legacy event still being emitted in its original form to play nice with existing external tooling
     event ValidatorRegistered(address indexed operator, address indexed bNftOwner, address indexed tNftOwner, uint256 validatorId, bytes validatorPubKey, string ipfsHashForEncryptedValidatorKey);
@@ -103,5 +106,6 @@ interface IStakingManager {
     error InvalidValidatorSize();
     error InvalidUpgrade();
     error InvalidValidatorCreationStatus();
+    error InvalidPQQueue();
 
 }

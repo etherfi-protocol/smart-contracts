@@ -18,6 +18,7 @@ abstract contract PQInteropSetup is PQNodeSetup {
         vm.chainId(1);
         _loadFixture();
         _setUpCurrentNode();
+        _setQueue(QUEUE);
         key = _link(payload);
         _allowRelay(relayer, true);
     }

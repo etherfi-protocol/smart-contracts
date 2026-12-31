@@ -372,7 +372,7 @@ contract DeploySecurityUpgrades is Script, SecurityUpgradesConstants, Utils {
         }
         {
             string memory name = "EtherFiNode";
-            bytes memory args = abi.encode(LIQUIDITY_POOL, ETHERFI_NODES_MANAGER, EIGENLAYER_POD_MANAGER, EIGENLAYER_DELEGATION_MANAGER);
+            bytes memory args = abi.encode(LIQUIDITY_POOL, ETHERFI_NODES_MANAGER, EIGENLAYER_POD_MANAGER, EIGENLAYER_DELEGATION_MANAGER, ROLE_REGISTRY, ETHERFI_RATE_LIMITER);
             bytes memory bc = abi.encodePacked(type(EtherFiNode).creationCode, args);
             etherFiNodeImpl = deploy(name, args, bc, commitHashSalt, true, factory);
         }

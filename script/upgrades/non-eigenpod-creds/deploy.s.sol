@@ -83,8 +83,14 @@ contract DeployNonEigenPodCreds is Script, Deployed, Utils {
 
         // EtherFiNode implementation (beacon)
         {
-            bytes memory constructorArgs =
-                abi.encode(LIQUIDITY_POOL, ETHERFI_NODES_MANAGER, EIGENLAYER_POD_MANAGER, EIGENLAYER_DELEGATION_MANAGER);
+            bytes memory constructorArgs = abi.encode(
+                LIQUIDITY_POOL,
+                ETHERFI_NODES_MANAGER,
+                EIGENLAYER_POD_MANAGER,
+                EIGENLAYER_DELEGATION_MANAGER,
+                ROLE_REGISTRY,
+                ETHERFI_RATE_LIMITER
+            );
             bytes memory bytecode = abi.encodePacked(type(EtherFiNode).creationCode, constructorArgs);
             etherFiNodeImpl = deploy("EtherFiNode", constructorArgs, bytecode, commitHashSalt, true, factory);
         }

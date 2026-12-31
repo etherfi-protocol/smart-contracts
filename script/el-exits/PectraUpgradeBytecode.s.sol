@@ -42,7 +42,7 @@ contract PectraUpgradeBytecode is Script {
     }
 
     // Run Script:
-    // forge script script/el-exits/PectraUpgradeBytecode.s.sol --rpc-url https://eth-mainnet.g.alchemy.com/v2/wXoAsdB1xREO2dkzPMopQ4G8_iX4mtuT -vvvv
+    // forge script script/el-exits/PectraUpgradeBytecode.s.sol --rpc-url $MAINNET_RPC_URL -vvvv
 
     function run() external {
         vm.startBroadcast();
@@ -55,7 +55,7 @@ contract PectraUpgradeBytecode is Script {
         address deployedEtherFiNodesManager = address(0x0f366dF7af5003fC7C6524665ca58bDeAdDC3745);
         address deployedStakingManager = address(0xa38d03ea42F8bc31892336E1F42523e94FB91a7A);
 
-        EtherFiNode etherFiNodeImplementation = new EtherFiNode(address(liquidityPoolProxy), address(etherFiNodesManagerProxy), address(eigenPodManager), address(delegationManager));
+        EtherFiNode etherFiNodeImplementation = new EtherFiNode(address(liquidityPoolProxy), address(etherFiNodesManagerProxy), address(eigenPodManager), address(delegationManager), address(roleRegistryProxy), address(rateLimiterProxy));
         EtherFiNodesManager etherFiNodesManagerImplementation = new EtherFiNodesManager(address(stakingManagerProxy), address(roleRegistryProxy), address(rateLimiterProxy));
         StakingManager stakingManagerImplementation = new StakingManager(address(liquidityPoolProxy), address(etherFiNodesManagerProxy), address(stakingDepositContract), address(auctionManager), address(etherFiNodeBeacon), address(roleRegistryProxy));
         EtherFiRateLimiter rateLimiterImplementation = new EtherFiRateLimiter(address(roleRegistryProxy), 0x35fA164735182de50811E8e2E824cFb9B6118ac2, 0xCd5fE23C85820F7B72D0926FC9b05b43E359b7ee);

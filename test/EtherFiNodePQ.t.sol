@@ -5,6 +5,9 @@ import {PQNodeSetup} from "@tests/common/PQNodeSetup.sol";
 import {EtherFiNode} from "@etherfi/staking/EtherFiNode.sol";
 import {IEtherFiNode} from "@etherfi/staking/interfaces/IEtherFiNode.sol";
 import {IEtherFiNodesManager} from "@etherfi/staking/interfaces/IEtherFiNodesManager.sol";
+import {StakingManager} from "@etherfi/staking/StakingManager.sol";
+import {IStakingManager} from "@etherfi/staking/interfaces/IStakingManager.sol";
+import {LibCall} from "solady/utils/LibCall.sol";
 import {Pausable} from "@etherfi/governance/utils/Pausable.sol";
 import {RoleRegistry} from "@etherfi/governance/RoleRegistry.sol";
 
@@ -19,17 +22,13 @@ contract PQTestQueue {
 
 contract EtherFiNodePQTest is PQNodeSetup {
     address internal queue;
-    address internal verifier;
     bytes internal payload;
     bytes32 internal key;
 
     function setUp() public {
         _setUpCurrentNode();
-        queue = node.pqQueue();
-        verifier = node.pqVerifier();
-        string memory fixture = vm.readFile("test/common/eip8483.json");
-        vm.etch(queue, vm.parseJsonBytes(fixture, ".queue"));
-        vm.etch(verifier, vm.parseJsonBytes(fixture, ".verifier"));
+        queue = address(new PQTestQueue());
+        _setQueue(queue);
         vm.mockCall(queue, bytes(""), bytes(""));
         payload = abi.encodePacked(
             bytes32(uint256(1) << 255),
@@ -120,7 +119,7 @@ contract EtherFiNodePQTest is PQNodeSetup {
     function test_forwardStillRequiresTheManager() public {
         vm.prank(relayer);
         vm.expectRevert(IEtherFiNode.InvalidCaller.selector);
-        node.forwardExternalCall(verifier, payload);
+        node.forwardExternalCall(makeAddr("target"), payload);
     }
 
     function test_onlySafeMayApproveAndRevoke() public {
@@ -260,24 +259,44 @@ contract EtherFiNodePQTest is PQNodeSetup {
         _reject(payload, EtherFiNode.NoPQApproval.selector);
     }
 
-    function test_rejectsUnreviewedQueueOrVerifierCode() public {
-        _approve(payload);
-        bytes memory code = verifier.code;
-        vm.etch(verifier, "");
-        _reject(payload, EtherFiNode.PQCodeMismatch.selector);
-        vm.etch(verifier, hex"00");
-        _reject(payload, EtherFiNode.PQCodeMismatch.selector);
-        vm.etch(verifier, code);
-        vm.etch(queue, hex"00");
-        _reject(payload, EtherFiNode.PQCodeMismatch.selector);
+    function test_onlyTheOperatingTimelockSetsTheQueue() public {
+        _setUpCurrentNode();
+        StakingManager staker = StakingManager(payable(staking));
+        address[2] memory callers = [safe, relayer];
+        for (uint256 i; i < callers.length; ++i) {
+            vm.prank(callers[i]);
+            vm.expectRevert(RoleRegistry.OnlyOperatingTimelock.selector);
+            staker.setPQQueue(queue);
+        }
+        vm.expectEmit(staking);
+        emit IStakingManager.PQQueueSet(queue);
+        _setQueue(queue);
+        assertEq(staker.pqQueue(), queue);
     }
 
-    function test_canUpgradeBeforeTheQueueExists() public {
-        bytes memory queueCode = queue.code;
-        vm.etch(queue, "");
+    function test_theQueueMustHaveCodeAndCanBeSetOnlyOnce() public {
+        address replacement = address(new PQTestQueue());
+        vm.expectRevert(IStakingManager.InvalidPQQueue.selector);
+        _setQueue(replacement);
+
+        _setUpCurrentNode();
+        address[2] memory empty = [address(0), makeAddr("no code")];
+        for (uint256 i; i < empty.length; ++i) {
+            vm.expectRevert(IStakingManager.InvalidPQQueue.selector);
+            _setQueue(empty[i]);
+        }
+        assertEq(StakingManager(payable(staking)).pqQueue(), address(0));
+    }
+
+    function test_submissionWaitsUntilTheQueueIsSet() public {
+        _setUpCurrentNode();
+        _link(payload);
+        _allowRelay(relayer, true);
         _approve(payload);
-        _reject(payload, EtherFiNode.PQCodeMismatch.selector);
-        vm.etch(queue, queueCode);
+        _reject(payload, LibCall.TargetIsNotContract.selector);
+        assertFalse(node.pqApproval(key).submitted);
+
+        _setQueue(queue);
         _register(payload);
         assertTrue(node.pqApproval(key).submitted);
     }

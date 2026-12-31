@@ -242,7 +242,12 @@ contract NonEigenPodCredsTransactions is DeployNonEigenPodCreds {
         contractCodeChecker.verifyContractByteCodeMatch(EXPECTED_ETHERFI_NODES_MANAGER_IMPL, address(freshEnm));
 
         EtherFiNode freshNode = new EtherFiNode(
-            LIQUIDITY_POOL, ETHERFI_NODES_MANAGER, EIGENLAYER_POD_MANAGER, EIGENLAYER_DELEGATION_MANAGER
+            LIQUIDITY_POOL,
+            ETHERFI_NODES_MANAGER,
+            EIGENLAYER_POD_MANAGER,
+            EIGENLAYER_DELEGATION_MANAGER,
+            ROLE_REGISTRY,
+            ETHERFI_RATE_LIMITER
         );
         contractCodeChecker.verifyContractByteCodeMatch(EXPECTED_ETHERFI_NODE_IMPL, address(freshNode));
 

@@ -149,7 +149,9 @@ contract ELExitsForkTestingDeploymentTest is Test {
             address(liquidityPool),
             address(etherFiNodesManager),
             eigenPodManager,
-            delegationManager
+            delegationManager,
+            address(roleRegistry),
+            address(rateLimiter)
         );
         console2.log("New EtherFiNode implementation:", address(newEtherFiNodeImpl));
         console2.log("");
@@ -212,9 +214,11 @@ contract ELExitsForkTestingDeploymentTest is Test {
         // Initialize buckets exactly like prelude.t.sol
         rateLimiter.createNewLimiter(etherFiNodesManager.UNRESTAKING_LIMIT_ID(), 172_800_000_000_000, 2_000_000_000);
         rateLimiter.createNewLimiter(etherFiNodesManager.EXIT_REQUEST_LIMIT_ID(), 172_800_000_000_000, 2_000_000_000);
+        rateLimiter.createNewLimiter(etherFiNodesManager.FULL_EXIT_REQUEST_LIMIT_ID(), 172_800_000_000_000, 2_000_000_000);
         rateLimiter.createNewLimiter(etherFiNodesManager.CONSOLIDATION_REQUEST_LIMIT_ID(), 172_800_000_000_000, 2_000_000_000);
         rateLimiter.updateConsumers(etherFiNodesManager.UNRESTAKING_LIMIT_ID(), address(etherFiNodesManager), true);
         rateLimiter.updateConsumers(etherFiNodesManager.EXIT_REQUEST_LIMIT_ID(), address(etherFiNodesManager), true);
+        rateLimiter.updateConsumers(etherFiNodesManager.FULL_EXIT_REQUEST_LIMIT_ID(), address(etherFiNodesManager), true);
         rateLimiter.updateConsumers(etherFiNodesManager.CONSOLIDATION_REQUEST_LIMIT_ID(), address(etherFiNodesManager), true);
 
         console2.log("[OK] UNRESTAKING_LIMIT_ID bucket initialized");

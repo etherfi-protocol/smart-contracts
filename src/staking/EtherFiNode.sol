@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.27;
 
-import {EtherFiNodesManager} from "@etherfi/staking/EtherFiNodesManager.sol";
+import {IEtherFiRateLimiter} from "@etherfi/governance/rate-limiting/interfaces/IEtherFiRateLimiter.sol";
+import {RolesLibrary} from "@etherfi/governance/utils/RolesLibrary.sol";
 import {IEtherFiNode} from "@etherfi/staking/interfaces/IEtherFiNode.sol";
 import {IEtherFiNodesManager} from "@etherfi/staking/interfaces/IEtherFiNodesManager.sol";
 import {ILiquidityPool} from "@etherfi/core/interfaces/ILiquidityPool.sol";
@@ -16,7 +17,7 @@ import {BeaconChainProofs} from "@eigenlayer-libraries/BeaconChainProofs.sol";
 import {IERC20} from "@openzeppelin/contracts/interfaces/IERC20.sol";
 import {LibCall} from "solady/utils/LibCall.sol";
 
-contract EtherFiNode is IEtherFiNode {
+contract EtherFiNode is IEtherFiNode, RolesLibrary {
     //---------------------------------------------------------------------------
     //-----------------------------  Storage  -----------------------------------
     //---------------------------------------------------------------------------
@@ -40,14 +41,6 @@ contract EtherFiNode is IEtherFiNode {
     uint16 private constant MIN_SWEEP_THRESHOLD_ETH = 32;
     uint16 private constant MAX_SWEEP_THRESHOLD_ETH = 8192;
 
-    // Ethereum execution-specs ad16ad09. Verify both deployments before the beacon upgrade.
-    address public constant pqQueue = 0x8b60B223EedAaffD3d87794C0233a8cB540a8483;
-    address public constant pqVerifier = 0xF6CC809047689a1aDf3cee4F53D6F1aA980c8483;
-    bytes32 public constant pqQueueCodeHash =
-        0x41b415a30bf54531b9d83eff972e923f1f0ac593f7ea68250da2c995b6941726;
-    bytes32 public constant pqVerifierCodeHash =
-        0xd3ac6a26159bcd73f8cca31bc226f7d03d16c3ade23630c7f7f2073e1a85a560;
-
     error InvalidPQConsolidation();
     error PQSourceRegistered();
     error InvalidPQApproval();
@@ -61,7 +54,6 @@ contract EtherFiNode is IEtherFiNode {
     error EmptyPQVRFRoot();
     error PQValidatorNotLinked();
     error PQNodeHasPod();
-    error PQCodeMismatch();
     error UnexpectedPQQueueResponse();
 
     event PQConsolidationSubmitted(
@@ -73,14 +65,6 @@ contract EtherFiNode is IEtherFiNode {
     event PQRegistrationRevoked(bytes32 indexed pubkeyHash, bytes32 indexed payloadHash);
     event PQRegistrationSubmitted(bytes32 indexed pubkeyHash, bytes32 indexed payloadHash);
 
-    modifier onlyOperatingMultisig() {
-        // Read through the manager so the node always follows the registry the manager uses.
-        EtherFiNodesManager(address(etherFiNodesManager))
-            .roleRegistry()
-            .onlyOperatingMultisig(msg.sender);
-        _;
-    }
-
     //--------------------------------------------------------------------------------------
     //-----------------------------  IMMUTABLES  --------------------------------------------
     //--------------------------------------------------------------------------------------
@@ -88,6 +72,7 @@ contract EtherFiNode is IEtherFiNode {
     IEtherFiNodesManager public immutable etherFiNodesManager;
     IEigenPodManager public immutable eigenPodManager;
     IDelegationManager public immutable delegationManager;
+    IEtherFiRateLimiter public immutable rateLimiter;
 
     //--------------------------------------------------------------------------------------
     //-----------------------------  CONSTANTS  --------------------------------------------
@@ -114,12 +99,22 @@ contract EtherFiNode is IEtherFiNode {
      * @param _etherFiNodesManager The address of the etherFi nodes manager
      * @param _eigenPodManager The address of the eigenpod manager
      * @param _delegationManager The address of the delegation manager
+     * @param _roleRegistry The address of the role registry
+     * @param _rateLimiter The address of the rate limiter
      */
-    constructor(address _liquidityPool, address _etherFiNodesManager, address _eigenPodManager, address _delegationManager) {
+    constructor(
+        address _liquidityPool,
+        address _etherFiNodesManager,
+        address _eigenPodManager,
+        address _delegationManager,
+        address _roleRegistry,
+        address _rateLimiter
+    ) RolesLibrary(_roleRegistry) {
         liquidityPool = ILiquidityPool(_liquidityPool);
         etherFiNodesManager = IEtherFiNodesManager(_etherFiNodesManager);
         eigenPodManager = IEigenPodManager(_eigenPodManager);
         delegationManager = IDelegationManager(_delegationManager);
+        rateLimiter = IEtherFiRateLimiter(_rateLimiter);
     }
 
     //--------------------------------------------------------------------------------------
@@ -150,7 +145,6 @@ contract EtherFiNode is IEtherFiNode {
 
         approval.payloadHash = payloadHash;
         approval.deadline = deadline;
-        // The registry, manager and pod lookups use STATICCALL.
         // forge-lint: disable-next-line(reentrancy-events)
         emit PQRegistrationApproved(pubkeyHash, payloadHash, deadline);
     }
@@ -163,7 +157,6 @@ contract EtherFiNode is IEtherFiNode {
         if (payloadHash == 0) revert NoPQApproval();
 
         delete approvals[pubkeyHash];
-        // The only external interaction is a static role check.
         // forge-lint: disable-next-line(reentrancy-events)
         emit PQRegistrationRevoked(pubkeyHash, payloadHash);
     }
@@ -194,9 +187,7 @@ contract EtherFiNode is IEtherFiNode {
         bytes32 pubkeyHash = _pubkeyHash(payload[:48]);
         payloadHash = _consumePQApproval(pubkeyHash, payload);
         _pqStorage().registered[pubkeyHash] = true;
-        _checkPQCode(pqVerifier, pqVerifierCodeHash);
         _submitPQ(payload);
-        // Emit only after the queue has accepted the request.
         // forge-lint: disable-next-line(reentrancy-events)
         emit PQRegistrationSubmitted(pubkeyHash, payloadHash);
     }
@@ -226,12 +217,10 @@ contract EtherFiNode is IEtherFiNode {
         _checkNotPQRegistered(source);
 
         payloadHash = _consumePQApproval(source, payload);
-        EtherFiNodesManager manager = EtherFiNodesManager(address(etherFiNodesManager));
-        // Reserve the maximum amount the destination could accept at the fork.
-        manager.rateLimiter()
-            .consume(
-                manager.CONSOLIDATION_REQUEST_LIMIT_ID(), uint64(MAX_SWEEP_THRESHOLD_ETH) * 1 gwei
-            );
+        rateLimiter.consume(
+            etherFiNodesManager.CONSOLIDATION_REQUEST_LIMIT_ID(),
+            uint64(MAX_SWEEP_THRESHOLD_ETH) * 1 gwei
+        );
         _submitPQ(payload);
         // forge-lint: disable-next-line(reentrancy-events)
         emit PQConsolidationSubmitted(source, target, payloadHash);
@@ -254,14 +243,18 @@ contract EtherFiNode is IEtherFiNode {
     }
 
     function _submitPQ(bytes calldata payload) private {
-        _checkPQCode(pqQueue, pqQueueCodeHash);
-        bytes memory result = LibCall.callContract(pqQueue, 0, payload);
+        // Reverts while the queue is unset, because the zero address has no code.
+        bytes memory result = LibCall.callContract(_pqQueue(), 0, payload);
         if (result.length != 0) revert UnexpectedPQQueueResponse();
     }
 
     /// @notice Returns the approval recorded for a validator, or zero values when there is none.
     function pqApproval(bytes32 pubkeyHash) external view returns (PQApproval memory) {
         return _pqStorage().approvals[pubkeyHash];
+    }
+
+    function _pqQueue() private view returns (address) {
+        return etherFiNodesManager.stakingManager().pqQueue();
     }
 
     function _checkPQDeadline(uint64 deadline) private view {
@@ -281,10 +274,6 @@ contract EtherFiNode is IEtherFiNode {
 
     function _checkNotPQRegistered(bytes32 source) private view {
         if (_pqStorage().registered[source]) revert PQSourceRegistered();
-    }
-
-    function _checkPQCode(address target, bytes32 expected) private view {
-        if (target.code.length == 0 || target.codehash != expected) revert PQCodeMismatch();
     }
 
     function _pqStorage() private pure returns (PQStorage storage $) {
@@ -513,7 +502,7 @@ contract EtherFiNode is IEtherFiNode {
      */
     function forwardExternalCall(address to, bytes calldata data) external onlyEtherFiNodesManager returns (bytes memory) {
         // Only the approved entry points may submit EIP-8483 payloads.
-        if (to == pqQueue) revert ForwardedCallNotAllowed();
+        if (to == _pqQueue()) revert ForwardedCallNotAllowed();
         // A node's pod is fixed at instantiation, and the credential resolver treats pod-or-no-pod as
         // immutable. Block createPod()/stake() on the EigenPodManager from ever being forwarded here:
         // otherwise a whitelisted forwarding entry could attach a pod to a funded pod-less node and

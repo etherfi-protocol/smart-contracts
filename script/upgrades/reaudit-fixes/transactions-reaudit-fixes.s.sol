@@ -204,7 +204,7 @@ contract ReauditFixesTransactions is Utils {
         console2.log("=== Verifying Deployed Bytecode ===");
         console2.log("");
 
-        EtherFiNode newEtherFiNodeImplementation = new EtherFiNode(address(LIQUIDITY_POOL), address(ETHERFI_NODES_MANAGER), address(EIGENLAYER_POD_MANAGER), address(EIGENLAYER_DELEGATION_MANAGER));
+        EtherFiNode newEtherFiNodeImplementation = new EtherFiNode(address(LIQUIDITY_POOL), address(ETHERFI_NODES_MANAGER), address(EIGENLAYER_POD_MANAGER), address(EIGENLAYER_DELEGATION_MANAGER), address(ROLE_REGISTRY), address(ETHERFI_RATE_LIMITER));
         EtherFiRedemptionManager newEtherFiRedemptionManagerImplementation = new EtherFiRedemptionManager(IEtherFiRedemptionManager.ConstructorAddresses({
             liquidityPool: address(LIQUIDITY_POOL),
             eEth: address(EETH),

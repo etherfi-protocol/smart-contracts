@@ -23,14 +23,31 @@ contract EtherFiNodePQForkTest is EtherFiNodePQInteropTest {
         relayer = 0x67E10B7764A99165665557B3E6cF24555bfC88c3;
         staking = address(manager.stakingManager());
         _loadFixture();
+        _upgradeStakingManager();
         _upgradeManager();
         _upgradeBeacon();
+        _setQueue(QUEUE);
 
         bytes memory pubkey = _pubkey(payload);
         key = manager.calculateValidatorPubkeyHash(pubkey);
         vm.prank(staking);
         manager.linkPubkeyToNode(pubkey, address(node), type(uint64).max - 1);
         _allowRelay(relayer, true);
+    }
+
+    function _upgradeStakingManager() private {
+        StakingManager live = StakingManager(payable(staking));
+        StakingManager next = new StakingManager(
+            live.liquidityPool(),
+            address(manager),
+            address(live.depositContractEth2()),
+            address(live.auctionManager()),
+            live.getEtherFiNodeBeacon(),
+            address(live.roleRegistry())
+        );
+        vm.prank(UPGRADE);
+        live.upgradeTo(address(next));
+        assertEq(live.pqQueue(), address(0));
     }
 
     function _upgradeManager() private {
@@ -53,13 +70,18 @@ contract EtherFiNodePQForkTest is EtherFiNodePQInteropTest {
         address pod = address(EtherFiNode(payable(POD_NODE)).getEigenPod());
         assertNotEq(pod, address(0));
         assertEq(address(node.getEigenPod()), address(0));
-        EtherFiNode next = new EtherFiNode(pool, address(manager), pods, delegation);
+        EtherFiNode next = new EtherFiNode(
+            pool,
+            address(manager),
+            pods,
+            delegation,
+            address(manager.roleRegistry()),
+            address(manager.rateLimiter())
+        );
         assertNotEq(staker.implementation(), address(next));
         vm.prank(UPGRADE);
         staker.upgradeEtherFiNode(address(next));
         assertEq(staker.implementation(), address(next));
-        assertEq(node.pqQueue(), QUEUE);
-        assertEq(EtherFiNode(payable(POD_NODE)).pqQueue(), QUEUE);
         assertEq(address(EtherFiNode(payable(POD_NODE)).getEigenPod()), pod);
         assertEq(address(node.getEigenPod()), address(0));
     }

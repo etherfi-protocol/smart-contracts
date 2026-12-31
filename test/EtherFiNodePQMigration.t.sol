@@ -10,9 +10,12 @@ import {
 import {IEigenPod, IEigenPodTypes} from "@etherfi/interfaces/eigenlayer-interfaces/IEigenPod.sol";
 
 contract EtherFiNodePQMigrationTest is PQInteropSetup {
+    error QueueDisabled();
+
     bytes4 private constant MOVE = EtherFiNode.requestPQConsolidation.selector;
     bytes32 internal moves;
     bytes32 internal exits;
+    bytes32 internal partials;
     bytes internal source;
     address internal executor = makeAddr("executor");
 
@@ -25,12 +28,15 @@ contract EtherFiNodePQMigrationTest is PQInteropSetup {
         roles.grantRole(roles.EXECUTOR_OPERATIONS_ROLE(), executor);
         vm.deal(executor, 1 ether);
         moves = manager.CONSOLIDATION_REQUEST_LIMIT_ID();
-        exits = manager.EXIT_REQUEST_LIMIT_ID();
+        exits = manager.FULL_EXIT_REQUEST_LIMIT_ID();
+        partials = manager.EXIT_REQUEST_LIMIT_ID();
         vm.startPrank(timelock);
         limiter.createNewLimiter(moves, 8192e9, 1);
         limiter.createNewLimiter(exits, 8192e9, 1);
+        limiter.createNewLimiter(partials, 8192e9, 1);
         limiter.updateConsumers(moves, address(node), true);
         limiter.updateConsumers(exits, address(manager), true);
+        limiter.updateConsumers(partials, address(manager), true);
         vm.stopPrank();
     }
 
@@ -88,21 +94,22 @@ contract EtherFiNodePQMigrationTest is PQInteropSetup {
         vm.mockCall(endpoint, bytes(""), abi.encode(uint256(1)));
         vm.expectCall(endpoint, 1, abi.encodePacked(xmss, uint64(500e9)));
         _withdraw(xmss, 500e9);
-        assertEq(limiter.consumable(exits), 7692e9);
+        assertEq(limiter.consumable(partials), 7692e9);
+        assertEq(limiter.consumable(exits), 8192e9);
     }
 
-    function test_BLSFullExitRetainsLegacyCharge() public {
+    function test_BLSFullExitUses8192ETH() public {
         address endpoint = node.WITHDRAWAL_REQUEST_PREDEPLOY();
         vm.mockCall(endpoint, bytes(""), abi.encode(uint256(1)));
         vm.expectCall(endpoint, 1, abi.encodePacked(source, uint64(0)));
         _withdraw(source, 0);
-        assertEq(limiter.consumable(exits), 6144e9);
+        assertEq(limiter.consumable(exits), 0);
     }
 
-    function test_XMSSFullExitFailsWithOnlyLegacyCapacity() public {
+    function test_FullExitFailsBelow8192ETHOfCapacity() public {
         bytes memory xmss = _linkXMSS();
         vm.prank(timelock);
-        limiter.setRemaining(exits, 2048e9);
+        limiter.setRemaining(exits, 8191e9);
         vm.expectRevert(IEtherFiRateLimiter.LimitExceeded.selector);
         _withdraw(xmss, 0);
     }
@@ -121,7 +128,8 @@ contract EtherFiNodePQMigrationTest is PQInteropSetup {
         vm.mockCall(pod, callData, bytes(""));
         vm.expectCall(pod, 1, callData);
         _withdraw(xmss, 32e9);
-        assertEq(limiter.consumable(exits), 8160e9);
+        assertEq(limiter.consumable(partials), 8160e9);
+        assertEq(limiter.consumable(exits), 8192e9);
     }
 
     function test_ConsolidationRequiresExactApprovalAndCannotReplay() public {
@@ -183,8 +191,8 @@ contract EtherFiNodePQMigrationTest is PQInteropSetup {
         _move(data);
         vm.prank(timelock);
         limiter.updateConsumers(moves, address(node), true);
-        vm.etch(QUEUE, hex"00");
-        vm.expectRevert(EtherFiNode.PQCodeMismatch.selector);
+        vm.mockCallRevert(QUEUE, data, abi.encodeWithSelector(QueueDisabled.selector));
+        vm.expectRevert(QueueDisabled.selector);
         _move(data);
         assertEq(limiter.consumable(moves), 8192e9);
         assertFalse(node.pqApproval(manager.calculateValidatorPubkeyHash(source)).submitted);
@@ -197,11 +205,35 @@ contract EtherFiNodePQMigrationTest is PQInteropSetup {
         assertEq(limiter.consumable(exits), 8192e9);
     }
 
-    function test_MixedWithdrawalBatchUsesEachKeysOwnCap() public {
+    function test_ExhaustedFullExitLimitLeavesPartialWithdrawalsOpen() public {
+        bytes memory xmss = _linkXMSS();
+        address endpoint = node.WITHDRAWAL_REQUEST_PREDEPLOY();
+        vm.mockCall(endpoint, bytes(""), abi.encode(uint256(1)));
+        _withdraw(source, 0);
+        vm.expectRevert(IEtherFiRateLimiter.LimitExceeded.selector);
+        _withdraw(xmss, 0);
+        _withdraw(xmss, 8192e9);
+        assertEq(limiter.consumable(partials), 0);
+    }
+
+    function test_MixedBatchChargesEachLimitOnce() public {
+        bytes memory xmss = _linkXMSS();
+        address endpoint = node.WITHDRAWAL_REQUEST_PREDEPLOY();
+        vm.mockCall(endpoint, bytes(""), abi.encode(uint256(1)));
+        IEigenPodTypes.WithdrawalRequest[] memory reqs = new IEigenPodTypes.WithdrawalRequest[](2);
+        reqs[0] = IEigenPodTypes.WithdrawalRequest(xmss, 100e9);
+        reqs[1] = IEigenPodTypes.WithdrawalRequest(source, 0);
+        vm.prank(executor);
+        manager.requestExecutionLayerTriggeredWithdrawal{value: 2}(reqs);
+        assertEq(limiter.consumable(partials), 8092e9);
+        assertEq(limiter.consumable(exits), 0);
+    }
+
+    function test_MixedWithdrawalBatchReserves8192ETHPerKey() public {
         bytes memory xmss = _linkXMSS();
         vm.startPrank(timelock);
-        limiter.setCapacity(exits, 10240e9);
-        limiter.setRemaining(exits, 10240e9);
+        limiter.setCapacity(exits, 16384e9);
+        limiter.setRemaining(exits, 16384e9);
         vm.stopPrank();
         address endpoint = node.WITHDRAWAL_REQUEST_PREDEPLOY();
         vm.mockCall(endpoint, bytes(""), abi.encode(uint256(1)));
@@ -268,8 +300,11 @@ contract EtherFiNodePQMigrationTest is PQInteropSetup {
     }
 
     function test_RegisteredValidatorCannotUseTheOrdinaryRouteAsASource() public {
-        vm.prank(timelock);
+        vm.startPrank(timelock);
         limiter.updateConsumers(moves, address(manager), true);
+        limiter.setCapacity(moves, 16384e9);
+        limiter.setRemaining(moves, 16384e9);
+        vm.stopPrank();
         vm.mockCall(
             node.CONSOLIDATION_REQUEST_PREDEPLOY(), bytes(""), abi.encode(uint256(1))
         );
@@ -285,11 +320,11 @@ contract EtherFiNodePQMigrationTest is PQInteropSetup {
         _consolidate(registered, registered);
     }
 
-    function test_ConsolidationReservesTheSourceKeyTypesMaximum() public {
+    function test_ConsolidationReserves8192ETHForEitherKeyType() public {
         vm.startPrank(timelock);
         limiter.updateConsumers(moves, address(manager), true);
-        limiter.setCapacity(moves, 20480e9);
-        limiter.setRemaining(moves, 20480e9);
+        limiter.setCapacity(moves, 32768e9);
+        limiter.setRemaining(moves, 32768e9);
         vm.stopPrank();
         vm.mockCall(
             node.CONSOLIDATION_REQUEST_PREDEPLOY(), bytes(""), abi.encode(uint256(1))
@@ -297,12 +332,11 @@ contract EtherFiNodePQMigrationTest is PQInteropSetup {
         bytes memory xmss = _linkXMSS();
 
         _consolidate(xmss, source);
-        assertEq(limiter.consumable(moves), 12288e9);
-        // The source decides the charge, whatever the target's key type.
+        assertEq(limiter.consumable(moves), 24576e9);
         _consolidate(source, xmss);
-        assertEq(limiter.consumable(moves), 10240e9);
+        assertEq(limiter.consumable(moves), 16384e9);
         _consolidate(xmss, xmss);
-        assertEq(limiter.consumable(moves), 10240e9);
+        assertEq(limiter.consumable(moves), 16384e9);
 
         IEigenPodTypes.ConsolidationRequest[] memory mixed =
             new IEigenPodTypes.ConsolidationRequest[](2);

@@ -9,6 +9,7 @@ import {ERC1967Proxy} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Proxy.s
 import {RoleRegistry} from "@etherfi/governance/RoleRegistry.sol";
 import {EtherFiNode} from "@etherfi/staking/EtherFiNode.sol";
 import {EtherFiNodesManager} from "@etherfi/staking/EtherFiNodesManager.sol";
+import {StakingManager} from "@etherfi/staking/StakingManager.sol";
 import {IStakingManager} from "@etherfi/staking/interfaces/IStakingManager.sol";
 import {IEigenPodManager} from "@etherfi/interfaces/eigenlayer-interfaces/IEigenPodManager.sol";
 
@@ -22,7 +23,7 @@ abstract contract PQNodeSetup is Test {
     address internal relayer = makeAddr("housekeeping relayer");
     address internal safe = makeAddr("operating safe");
     address internal timelock = makeAddr("operating timelock");
-    address internal staking = makeAddr("staking manager");
+    address internal staking;
     address internal podManager = makeAddr("eigenpod manager");
 
     function _setUpCurrentNode() internal {
@@ -38,13 +39,26 @@ abstract contract PQNodeSetup is Test {
         roles.grantRole(roles.OPERATION_TIMELOCK_ROLE(), timelock);
         roles.grantRole(roles.HOUSEKEEPING_OPERATIONS_ROLE(), relayer);
         limiter = new EtherFiRateLimiter(address(roles), address(0), address(0));
+        // The manager and the staking manager refer to each other. Three contracts come first.
+        staking = vm.computeCreateAddress(address(this), vm.getNonce(address(this)) + 3);
         manager = new EtherFiNodesManager(staking, address(roles), address(limiter));
         beacon = new UpgradeableBeacon(address(_currentImplementation()));
+        StakingManager deployed = new StakingManager(
+            address(0), address(manager), address(0), address(0), address(beacon), address(roles)
+        );
+        assertEq(address(deployed), staking);
         node = _newNode();
     }
 
+    function _setQueue(address queue) internal {
+        vm.prank(timelock);
+        StakingManager(payable(staking)).setPQQueue(queue);
+    }
+
     function _currentImplementation() internal returns (EtherFiNode) {
-        return new EtherFiNode(address(0), address(manager), podManager, address(0));
+        return new EtherFiNode(
+            address(0), address(manager), podManager, address(0), address(roles), address(limiter)
+        );
     }
 
     function _newNode() internal returns (EtherFiNode created) {

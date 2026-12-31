@@ -58,7 +58,8 @@ contract DeployReauditFixes is Utils {
                 ETHERFI_NODES_MANAGER,
                 EIGENLAYER_POD_MANAGER,
                 EIGENLAYER_DELEGATION_MANAGER,
-                ROLE_REGISTRY
+                ROLE_REGISTRY,
+                ETHERFI_RATE_LIMITER
             );
             bytes memory bytecode = abi.encodePacked(
                 type(EtherFiNode).creationCode,
