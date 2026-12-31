@@ -42,6 +42,7 @@ interface IEtherFiNodesManager {
     // rate limiting constants
     function UNRESTAKING_LIMIT_ID() external view returns (bytes32);
     function EXIT_REQUEST_LIMIT_ID() external view returns (bytes32);
+    function FULL_EXIT_REQUEST_LIMIT_ID() external view returns (bytes32);
     function CONSOLIDATION_REQUEST_LIMIT_ID() external view returns (bytes32);
 
     // call forwarding

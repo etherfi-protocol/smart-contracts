@@ -45,10 +45,13 @@ contract EtherFiNodesManager is
     address public constant BEACON_ETH_STRATEGY_ADDRESS = address(0xbeaC0eeEeeeeEEeEeEEEEeeEEeEeeeEeeEEBEaC0);
     // rate limiting constants
     bytes32 public constant UNRESTAKING_LIMIT_ID = keccak256("UNRESTAKING_LIMIT_ID");
-    bytes32 public constant EXIT_REQUEST_LIMIT_ID = keccak256("EXIT_REQUEST_LIMIT_ID");
+    bytes32 public constant EXIT_REQUEST_LIMIT_ID = keccak256("EXIT_REQUEST_LIMIT_ID"); // partial withdrawals
+    bytes32 public constant FULL_EXIT_REQUEST_LIMIT_ID = keccak256("FULL_EXIT_REQUEST_LIMIT_ID");
     bytes32 public constant CONSOLIDATION_REQUEST_LIMIT_ID = keccak256("CONSOLIDATION_REQUEST_LIMIT_ID");
-    // maximum exitable balance in gwei
-    uint256 public constant FULL_EXIT_GWEI = 2_048_000_000_000;
+    // Every full exit and consolidation reserves the Izar maximum balance, whatever the key type.
+    // BLS validators hold at most 2,048 ETH, so they are overcharged until Izar. Size both limits
+    // for this instead of adding a per-key charge: capacity / FULL_EXIT_GWEI is the request count.
+    uint256 public constant FULL_EXIT_GWEI = 8_192_000_000_000;
     uint256 public constant VALIDATOR_PUBKEY_LENGTH = 48;
 
     //--------------------------------------------------------------------------------------
@@ -232,7 +235,7 @@ contract EtherFiNodesManager is
      *      from the 1 ETH deposit. A pre-activation request succeeds here but consensus discards it,
      *      after paying the fee and consuming rate limit. Callers must confirm activation.
      * @param requests Array of WithdrawalRequest:
-     *        - pubkey: 48-byte BLS pubkey
+     *        - pubkey: linked BLS key or bytes8(0) followed by the finalized 40-byte XMSS key
      *        - amountGwei: 0 for full exit, >0 for partial to pod
      * @custom:fee Send EXACT ETH to cover sum of (feePerPod * requestsForPod).
      */
@@ -240,8 +243,9 @@ contract EtherFiNodesManager is
         if (requests.length == 0) revert EmptyWithdrawalsRequest();
 
         // rate limit the amount of the that can be withdrawn from beacon chain
-        uint256 totalExitGwei = _getTotalEthRequested(requests);
-        rateLimiter.consume(EXIT_REQUEST_LIMIT_ID, SafeCast.toUint64(totalExitGwei));
+        (uint256 partialGwei, uint256 fullExitGwei) = _getTotalEthRequested(requests);
+        if (partialGwei != 0) rateLimiter.consume(EXIT_REQUEST_LIMIT_ID, SafeCast.toUint64(partialGwei));
+        if (fullExitGwei != 0) rateLimiter.consume(FULL_EXIT_REQUEST_LIMIT_ID, SafeCast.toUint64(fullExitGwei));
 
         bytes32 pubKeyHash = calculateValidatorPubkeyHash(requests[0].pubkey);
         IEtherFiNode node = etherFiNodeFromPubkeyHash[pubKeyHash];
@@ -261,10 +265,7 @@ contract EtherFiNodesManager is
             // present in the pod's own set, since legacy validators may be in neither our map nor
             // provable into EigenLayer. Reject only pubkeys unknown to both.
             for (uint256 i = 1; i < requests.length; i++) {
-                bytes32 srcHash = calculateValidatorPubkeyHash(requests[i].pubkey);
-                bool linkedHere = address(etherFiNodeFromPubkeyHash[srcHash]) == address(node);
-                bool inPodSet = IEigenPod(target).validatorStatus(srcHash) != IEigenPodTypes.VALIDATOR_STATUS.INACTIVE;
-                if (!linkedHere && !inPodSet) revert MixedNodeRequest();
+                _requireDisabledPodSource(requests[i].pubkey, node, target);
             }
         }
 
@@ -286,9 +287,10 @@ contract EtherFiNodesManager is
      * @notice Triggers EIP-7251 consolidation requests for validators in the same EigenPod.
      * @dev Access: only EXECUTOR_OPERATIONS_ROLE, pausable, nonReentrant.
      * @param requests Array of ConsolidationRequest:
-     *        - srcPubkey: 48-byte BLS pubkey of source validator
-     *        - targetPubkey: 48-byte BLS pubkey of target validator
-     *        - If srcPubkey == targetPubkey, this switches validator from 0x01 to 0x02 credentials
+     *        - srcPubkey: linked BLS key or bytes8(0) followed by the finalized 40-byte XMSS key
+     *        - targetPubkey: the target validator's key, in the same format
+     *        - If srcPubkey == targetPubkey, this switches a BLS validator from 0x01 to 0x02
+     *          credentials. The Izar draft ignores such a request.
      * @dev Sources must share one node, resolved from requests[0]. EigenLayer enforces that only on
      *      a live pod; a retired pod stops enforcing it (EL v1.14) and a pod-less node never did, so
      *      both are covered by MixedNodeRequest here. Targets are checked separately: every target
@@ -298,7 +300,7 @@ contract EtherFiNodesManager is
     function requestConsolidation(IEigenPod.ConsolidationRequest[] calldata requests) external payable nonReentrant onlyExecutorOperations whenNotPaused {
         if (requests.length == 0) revert EmptyConsolidationRequest();
 
-        // rate limit consolidation requests - each request could affect up to FULL_EXIT_GWEI
+        // rate limit consolidation requests - each request could move the maximum balance
         uint256 totalConsolidationGwei = _getTotalConsolidationGwei(requests);
         rateLimiter.consume(CONSOLIDATION_REQUEST_LIMIT_ID, SafeCast.toUint64(totalConsolidationGwei));
 
@@ -318,10 +320,7 @@ contract EtherFiNodesManager is
             for (uint256 i = 1; i < requests.length; i++) {
                 // Same-pod iff linked to this node in our map OR present in the pod's own validator
                 // set; see requestExecutionLayerTriggeredWithdrawal. Reject only truly foreign sources.
-                bytes32 srcHash = calculateValidatorPubkeyHash(requests[i].srcPubkey);
-                bool linkedHere = address(etherFiNodeFromPubkeyHash[srcHash]) == address(node);
-                bool inPodSet = IEigenPod(target).validatorStatus(srcHash) != IEigenPodTypes.VALIDATOR_STATUS.INACTIVE;
-                if (!linkedHere && !inPodSet) revert MixedNodeRequest();
+                _requireDisabledPodSource(requests[i].srcPubkey, node, target);
             }
         }
 
@@ -382,10 +381,13 @@ contract EtherFiNodesManager is
     }
 
     /**
-     * @notice Link legacy validator ids that were created before we started tracking pubkeys onchain
-     * @param validatorIds The legacy validator ids to link
-     * @param pubkeys The pubkeys to link the validator ids to
-     * @dev We can delete this method once we have linked all of our legacy validators
+     * @notice Link each signing key to its node using the original ether.fi validator ID.
+     * @param validatorIds Original bid IDs, not beacon indices.
+     * @param pubkeys Legacy BLS keys or eight zero bytes followed by the finalized XMSS key.
+     * @dev Fallback for XMSS keys: `registerPQ` already links the key it submits. Use this for
+     *      validators that registered through an EigenPod.
+     * @dev Verify the final key and withdrawal address before linking. Links cannot be reassigned.
+     *      Skip existing links off chain. A duplicate reverts the entire batch.
      * @dev Multisig, not executor: this writes the map requestConsolidation trusts to decide a target
      *      is ours, so sharing that role would let one key link its own validator then consolidate
      *      into it.
@@ -477,7 +479,8 @@ contract EtherFiNodesManager is
      * @param nodes The nodes to forward the call to
      * @param data The data to forward the call with
      * @return returnData The return data from the call
-     * @dev This serves to allow us to support minor eigenlayer upgrades without needing to immediately upgrade our contracts.
+     * @dev For pod PQ requests, grant only reviewed selectors to the operating Safe. The node
+     *      sends zero ETH. This route checks neither the arguments nor consolidation capacity.
      */
     function forwardEigenPodCall(address[] calldata nodes, bytes[] calldata data) external whenNotPaused returns (bytes[] memory returnData) {
         _requireForwardingCaller();
@@ -503,18 +506,23 @@ contract EtherFiNodesManager is
     /**
      * @notice Calculates the total Gwei requested for withdrawal requests
      * @param requests The withdrawal requests to process
-     * @return totalGwei The total Gwei to rate limit
+     * @return partialGwei The Gwei requested by partial withdrawals
+     * @return fullExitGwei FULL_EXIT_GWEI for each full exit
      */
-    function _getTotalEthRequested (IEigenPod.WithdrawalRequest[] calldata requests) internal pure returns (uint256) {
-        uint256 totalGwei;
+    function _getTotalEthRequested (IEigenPod.WithdrawalRequest[] calldata requests) internal pure returns (uint256 partialGwei, uint256 fullExitGwei) {
         for (uint256 i = 0; i < requests.length; ++i) {
-            uint256 gweiAmount = requests[i].amountGwei == 0
-                ? FULL_EXIT_GWEI
-                : uint256(requests[i].amountGwei);
-
-            totalGwei += gweiAmount;
+            uint64 amount = requests[i].amountGwei;
+            if (amount == 0) fullExitGwei += FULL_EXIT_GWEI;
+            else partialGwei += amount;
         }
-        return totalGwei;
+    }
+
+    /// @dev A source on a disabled pod must be linked to `node` or present in the pod's own set.
+    function _requireDisabledPodSource(bytes calldata pubkey, IEtherFiNode node, address pod) internal view {
+        bytes32 srcHash = calculateValidatorPubkeyHash(pubkey);
+        bool linkedHere = address(etherFiNodeFromPubkeyHash[srcHash]) == address(node);
+        bool inPodSet = IEigenPod(pod).validatorStatus(srcHash) != IEigenPodTypes.VALIDATOR_STATUS.INACTIVE;
+        if (!linkedHere && !inPodSet) revert MixedNodeRequest();
     }
 
     /**
@@ -646,14 +654,8 @@ contract EtherFiNodesManager is
         address target = _credentialTarget(node);
         // Refuse to bake credentials against a retired pod: a validator created here could never
         // verify its credentials or checkpoint, so its 32 ETH would be stranded behind a dead pod.
-        // Only the creation paths call this validated resolver; the request paths use
-        // _credentialTarget directly, so validators already live on a since-retired pod are
-        // unaffected. try/catch leaves pre-v1.14 pods (no restakingDisabled() selector) as before.
-        if (target != node) {
-            try IEigenPod(target).restakingDisabled() returns (bool disabled) {
-                if (disabled) revert PodRetired();
-            } catch {}
-        }
+        // Existing validators on retired pods can still withdraw via _credentialTarget.
+        if (target != node && _podRestakingDisabled(target)) revert PodRetired();
         return target;
     }
 

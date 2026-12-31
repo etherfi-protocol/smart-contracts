@@ -1035,7 +1035,9 @@ contract TestSetup is Test, ContractCodeChecker, DepositDataGeneration {
             address(liquidityPoolProxy),
             address(etherFiNodeManagerProxy),
             address(eigenLayerEigenPodManager),
-            address(eigenLayerDelegationManager)
+            address(eigenLayerDelegationManager),
+            address(roleRegistryInstance),
+            address(rateLimiterInstance)
         );
 
         // NodeOperatorManager
@@ -2251,7 +2253,14 @@ contract TestSetup is Test, ContractCodeChecker, DepositDataGeneration {
         address liquidityPool;
         address etherFiNodesManager;
 
-        EtherFiNode etherFiNode = new EtherFiNode(liquidityPool, etherFiNodesManager, eigenPodManager, delegationManager);
+        EtherFiNode etherFiNode = new EtherFiNode(
+            liquidityPool,
+            etherFiNodesManager,
+            eigenPodManager,
+            delegationManager,
+            address(roleRegistryInstance),
+            address(rateLimiterInstance)
+        );
         address newImpl = address(etherFiNode);
         vm.prank(roleRegistryInstance.owner());
         stakingManagerInstance.upgradeEtherFiNode(newImpl);

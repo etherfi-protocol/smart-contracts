@@ -9,6 +9,7 @@ fs_permissions = [
     { access = "read-write", path = "./deployment" },
     { access = "read-write", path = "./operations" },
     { access = "read", path = "./script/el-exits/val-consolidations" },
+    { access = "read", path = "./script/upgrades/pq-registration" },
     { access = "read", path = "./script/operator-management" },
     { access = "read-write", path = "./script/operations/auto-compound" },
     { access = "read-write", path = "./script/operations/consolidations" },

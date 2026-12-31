@@ -48,7 +48,9 @@ contract DeployHoodiContracts is Script {
             liquidityPoolProxy,
             etherFiNodesManagerProxy,
             eigenPodManagerProxy,
-            delegationManagerProxy
+            delegationManagerProxy,
+            roleRegistryProxy,
+            etherFiRateLimiterProxy
         );
         console.log("EtherFiNode deployed at:", address(newNode));
 

@@ -33,6 +33,7 @@ contract StakingManager is
     LegacyStakingManagerState legacyState; // all legacy state in this contract has been deprecated
     mapping(address => bool) public deployedEtherFiNodes;
     mapping(bytes32 => ValidatorCreationStatus) public validatorCreationStatus;
+    address public pqQueue; // EIP-8483 registration queue, zero until `setPQQueue`
 
     //---------------------------------------------------------------------------
     //-----------------------------  IMMUTABLES  ---------------------------------
@@ -228,6 +229,22 @@ contract StakingManager is
         }
     }
 
+    /**
+     * @notice Links the XMSS key a node is registering, so it can be used for withdrawals after Izar
+     * @param xmssKey The 40-byte XMSS public key from the Safe-approved registration
+     * @dev Only a node can call this, and only for itself. Izar requests pad the key to 48 bytes
+     *      with leading zeros, so no BLS key can be linked here. The hash doubles as the legacy id
+     *      because the key has no bid of its own, and `etherfiNodeAddress` resolves it either way.
+     */
+    function linkXMSSKey(bytes calldata xmssKey) external {
+        if (!deployedEtherFiNodes[msg.sender]) revert InvalidCaller();
+        bytes memory pubkey = bytes.concat(bytes8(0), xmssKey);
+        bytes32 pubkeyHash = calculateValidatorPubkeyHash(pubkey);
+        // A repeat registration can keep the key and change only the VRF root or sweep threshold.
+        if (address(etherFiNodesManager.etherFiNodeFromPubkeyHash(pubkeyHash)) == msg.sender) return;
+        etherFiNodesManager.linkPubkeyToNode(pubkey, msg.sender, uint256(pubkeyHash));
+    }
+
     //---------------------------------------------------------------------------
     //--------------------- ADMIN FUNCTIONS  ------------------------------------
     //---------------------------------------------------------------------------
@@ -262,6 +279,18 @@ contract StakingManager is
             deployedEtherFiNodes[node] = true;
             emit EtherFiNodeDeployed(node);
         }
+    }
+
+    /**
+     * @notice Sets the EIP-8483 registration queue once Ethereum has deployed it
+     * @param queue The address of the queue
+     * @dev Nodes call this address with approved payloads, so choosing it carries the same
+     *      authority as granting a forwarded call and needs the same timelock. It is final.
+     */
+    function setPQQueue(address queue) external onlyOperatingTimelock {
+        if (pqQueue != address(0) || queue.code.length == 0) revert InvalidPQQueue();
+        pqQueue = queue;
+        emit PQQueueSet(queue);
     }
 
     //---------------------------------------------------------------------------

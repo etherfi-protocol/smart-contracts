@@ -79,6 +79,9 @@ contract EtherFiNodesManagerTest is TestSetup {
         if (!rateLimiterInstance.limitExists(managerInstance.EXIT_REQUEST_LIMIT_ID())) {
             rateLimiterInstance.createNewLimiter(managerInstance.EXIT_REQUEST_LIMIT_ID(), 172_800_000_000_000, 2_000_000_000);
         }
+        if (!rateLimiterInstance.limitExists(managerInstance.FULL_EXIT_REQUEST_LIMIT_ID())) {
+            rateLimiterInstance.createNewLimiter(managerInstance.FULL_EXIT_REQUEST_LIMIT_ID(), 172_800_000_000_000, 2_000_000_000);
+        }
 
         if (!rateLimiterInstance.limitExists(managerInstance.CONSOLIDATION_REQUEST_LIMIT_ID())) {
             rateLimiterInstance.createNewLimiter(managerInstance.CONSOLIDATION_REQUEST_LIMIT_ID(), 172_800_000_000_000, 2_000_000_000);
@@ -86,6 +89,7 @@ contract EtherFiNodesManagerTest is TestSetup {
         
         rateLimiterInstance.updateConsumers(managerInstance.UNRESTAKING_LIMIT_ID(), address(managerInstance), true);
         rateLimiterInstance.updateConsumers(managerInstance.EXIT_REQUEST_LIMIT_ID(), address(managerInstance), true);
+        rateLimiterInstance.updateConsumers(managerInstance.FULL_EXIT_REQUEST_LIMIT_ID(), address(managerInstance), true);
         rateLimiterInstance.updateConsumers(managerInstance.CONSOLIDATION_REQUEST_LIMIT_ID(), address(managerInstance), true);
         vm.stopPrank();
         
@@ -95,7 +99,9 @@ contract EtherFiNodesManagerTest is TestSetup {
             address(liquidityPoolInstance),
             address(managerInstance),
             address(eigenLayerEigenPodManager),
-            address(eigenLayerDelegationManager)
+            address(eigenLayerDelegationManager),
+            address(roleRegistryInstance),
+            address(rateLimiterInstance)
         );
         vm.prank(roleRegistryInstance.owner());
         stakingManagerInstance.upgradeEtherFiNode(address(nodeImpl));
@@ -205,7 +211,7 @@ contract EtherFiNodesManagerTest is TestSetup {
     }
 
     function test_FULL_EXIT_GWEI() public view {
-        assertEq(managerInstance.FULL_EXIT_GWEI(), 2_048_000_000_000);
+        assertEq(managerInstance.FULL_EXIT_GWEI(), 8_192_000_000_000);
     }
 
     // ============================================

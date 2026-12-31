@@ -146,7 +146,9 @@ contract PreludeTest is Test, ArrayTestHelper {
             address(liquidityPool),
             address(etherFiNodesManager),
             eigenPodManager,
-            delegationManager
+            delegationManager,
+            address(roleRegistry),
+            address(rateLimiter)
         );
         vm.prank(roleRegistry.owner());
         stakingManager.upgradeEtherFiNode(address(etherFiNodeImpl));
@@ -177,9 +179,11 @@ contract PreludeTest is Test, ArrayTestHelper {
         vm.startPrank(admin);
         rateLimiter.createNewLimiter(etherFiNodesManager.UNRESTAKING_LIMIT_ID(), 172_800_000_000_000, 2_000_000_000);
         rateLimiter.createNewLimiter(etherFiNodesManager.EXIT_REQUEST_LIMIT_ID(), 172_800_000_000_000, 2_000_000_000);
+        rateLimiter.createNewLimiter(etherFiNodesManager.FULL_EXIT_REQUEST_LIMIT_ID(), 172_800_000_000_000, 2_000_000_000);
         rateLimiter.createNewLimiter(etherFiNodesManager.CONSOLIDATION_REQUEST_LIMIT_ID(), 172_800_000_000_000, 2_000_000_000); // (2048*60 one consolidation request) . For 50 such requests, 2048*60*50 = 6_144_000_000_000_000 gwei = 6_144_000_000 ETH
         rateLimiter.updateConsumers(etherFiNodesManager.UNRESTAKING_LIMIT_ID(), address(etherFiNodesManager), true);
         rateLimiter.updateConsumers(etherFiNodesManager.EXIT_REQUEST_LIMIT_ID(), address(etherFiNodesManager), true);
+        rateLimiter.updateConsumers(etherFiNodesManager.FULL_EXIT_REQUEST_LIMIT_ID(), address(etherFiNodesManager), true);
         rateLimiter.updateConsumers(etherFiNodesManager.CONSOLIDATION_REQUEST_LIMIT_ID(), address(etherFiNodesManager), true);
         vm.stopPrank();
 
@@ -981,7 +985,7 @@ contract PreludeTest is Test, ArrayTestHelper {
 
 
         // only protocolUpgrader can upgrade etherFiNode
-        EtherFiNode nodeImpl = new EtherFiNode(address(0), address(0), address(0), address(0));
+        EtherFiNode nodeImpl = new EtherFiNode(address(0), address(0), address(0), address(0), address(0), address(0));
         vm.prank(admin);
         vm.expectRevert(IRoleRegistry.OnlyUpgradeTimelock.selector);
         stakingManager.upgradeEtherFiNode(address(nodeImpl));

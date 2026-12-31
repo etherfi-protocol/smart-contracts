@@ -685,7 +685,7 @@ contract SecurityUpgradesScript is Script, SecurityUpgradesConstants, Utils {
         );
         codeChecker.assertByteCodeMatch(auctionManagerImpl, address(fresh));
 
-        EtherFiNode fresh2 = new EtherFiNode(LIQUIDITY_POOL, ETHERFI_NODES_MANAGER, EIGENLAYER_POD_MANAGER, EIGENLAYER_DELEGATION_MANAGER);
+        EtherFiNode fresh2 = new EtherFiNode(LIQUIDITY_POOL, ETHERFI_NODES_MANAGER, EIGENLAYER_POD_MANAGER, EIGENLAYER_DELEGATION_MANAGER, ROLE_REGISTRY, ETHERFI_RATE_LIMITER);
         codeChecker.assertByteCodeMatch(etherFiNodeImpl, address(fresh2));
 
         EtherFiNodesManager fresh3 = new EtherFiNodesManager(STAKING_MANAGER, ROLE_REGISTRY, ETHERFI_RATE_LIMITER);
